@@ -480,6 +480,8 @@ describe('password_manager in the shipped manifests', () => {
       'history are enabled too',
       'formautofill kept',
       'Yahoo! JAPAN',
+      'Yahoo',
+      'Brave',
       'Ecosia',
       'Qwant',
       'Startpage',
@@ -685,7 +687,7 @@ describe('the shared password-manager helpers', () => {
     expect(library.managedPolicy({ policies: [] })).toBeNull();
   });
 
-  it('ships the engines the pinned build carries, with public HTTPS templates and no partner codes', () => {
+  it('ships the engines the pinned build carries plus the policy-only Yahoo and Brave, with HTTPS templates and no partner codes', () => {
     expect(library.SEARCH_ENGINE_SET.map((entry: Record<string, string>) => entry.Name)).toEqual([
       'Google',
       'DuckDuckGo',
@@ -697,6 +699,8 @@ describe('the shared password-manager helpers', () => {
       'Qwant',
       'Startpage',
       '百度',
+      'Yahoo',
+      'Brave',
     ]);
     for (const entry of library.SEARCH_ENGINE_SET as Record<string, string>[]) {
       expect(entry.Method, `${entry.Name}`).toBe('GET');
@@ -721,14 +725,20 @@ describe('the shared password-manager helpers', () => {
         'https://www.qwant.com/?q={searchTerms}',
         'https://www.startpage.com/sp/search?q={searchTerms}',
         'https://www.baidu.com/baidu?wd={searchTerms}',
+        'https://search.yahoo.com/search?p={searchTerms}',
+        'https://search.brave.com/search?q={searchTerms}',
       ],
     );
-    // Engines the pinned build's packaged search-config-v2 does not carry are
-    // not invented here; the UI stays editable so a user can still add them.
+    // The build keys policy engines by exact name and throws `duplicate-title`
+    // on a repeated name (`#addEngineToStore` -> `#getEngineByName`), so every
+    // name must be unique; "Yahoo" (classic) and "Yahoo! JAPAN" are two engines.
     const names = library.SEARCH_ENGINE_SET.map((entry: Record<string, string>) => entry.Name);
-    for (const absent of ['Brave', 'Brave Search', 'Mojeek', 'Yahoo']) {
-      expect(names, `${absent} is not carried by the build`).not.toContain(absent);
-    }
+    expect(new Set(names).size, 'engine names are unique').toBe(names.length);
+    expect(names).toContain('Yahoo');
+    expect(names).toContain('Yahoo! JAPAN');
+    // Mojeek is carried neither by the build's configuration nor by Firefox's
+    // and is not seeded; the UI stays editable so a user can still add it.
+    expect(names).not.toContain('Mojeek');
   });
 
   it('decides when the search transform applies and asserts it is lock-free', () => {
@@ -1713,6 +1723,8 @@ describe('applyPasswordManager', () => {
         'Qwant',
         'Startpage',
         '百度',
+        'Yahoo',
+        'Brave',
       ]) {
         expect(
           readFileSync(overlays.overlayPolicyPath(fixture.target), 'utf8'),

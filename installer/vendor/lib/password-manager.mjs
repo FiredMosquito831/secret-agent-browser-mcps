@@ -121,10 +121,22 @@ export const CAMOUFOX_OVERLAY_STATE_STOCK = 'stock';
 //   Wikipedia (en), Perplexity, Yahoo! JAPAN, Ecosia, Qwant, Startpage and 百度
 //   (Baidu). Ecosia, Qwant, Startpage, Yahoo! JAPAN and 百度 are the build's
 //   `classification: "general"` entries, with the base URL and search-term
-//   parameter taken from that packaged configuration. Classic Yahoo
-//   (search.yahoo.com), Brave Search and Mojeek are carried neither by the pinned
-//   build's configuration nor by Firefox's, so they are not invented here; the UI
-//   stays editable, so any engine can still be added from the browser.
+//   parameter taken from that packaged configuration (the build also packages
+//   icons for most of these engines in its search-config-icons set, though a
+//   policy Added engine gets no icon unless an IconURL is given).
+//   Two more are POLICY-ONLY additions and the build's packaged configuration
+//   does not define them at all (no packaged name, classification, icon or URL
+//   template): Yahoo (`https://search.yahoo.com/search?p={searchTerms}`) and
+//   Brave (`https://search.brave.com/search?q={searchTerms}`). They work because
+//   the build's SearchService loads any Name/URLTemplate pair from the policy Add
+//   list (PolicySearchEngine), and the maintainer asked for them explicitly.
+//   Mojeek is carried neither by the pinned build's configuration nor by
+//   Firefox's, so it is not invented here; the UI stays editable, so any engine
+//   can still be added from the browser.
+// Engine names must be unique: the build's `#addEngineToStore` throws
+// `duplicate-title` when another engine already uses the same name (exact `==`
+// comparison in `#getEngineByName`), so `Yahoo` and `Yahoo! JAPAN` are distinct
+// engines and coexist; the ids (`policy-<Name>`) are distinct too.
 // Google is seeded as the default once - the policy language has no lock, so the
 // user's later choice persists - and `PreventInstalls: false` keeps the
 // Add-engine UI usable (USER DECISION D2).
@@ -189,6 +201,18 @@ export const SEARCH_ENGINE_SET = Object.freeze([
     Description: 'Baidu',
     Method: 'GET',
     URLTemplate: 'https://www.baidu.com/baidu?wd={searchTerms}',
+  }),
+  Object.freeze({
+    Name: 'Yahoo',
+    Description: 'Yahoo Search',
+    Method: 'GET',
+    URLTemplate: 'https://search.yahoo.com/search?p={searchTerms}',
+  }),
+  Object.freeze({
+    Name: 'Brave',
+    Description: 'Brave Search',
+    Method: 'GET',
+    URLTemplate: 'https://search.brave.com/search?q={searchTerms}',
   }),
 ]);
 export const SEARCH_ENGINES_POLICY = Object.freeze({
