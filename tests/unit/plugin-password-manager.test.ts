@@ -183,6 +183,18 @@ interface OverlayModule {
     failed: { name: string; reason: string }[];
   };
   cleanStaleTemps(options: Record<string, unknown>): { removed: string[] };
+  pruneStaleLeases(
+    target: string,
+    pidAlive?: (pid: number) => boolean,
+    processKind?: (pid: number) => string | null,
+  ): { removed: string[]; kept: string[] };
+  overlayInUse(
+    target: string,
+    pidAlive?: (pid: number) => boolean,
+    processKind?: (pid: number) => string | null,
+  ): boolean;
+  leaseOverlay(target: string): void;
+  releaseOverlay(target: string, pid?: number): void;
 }
 
 interface ChildEnvLauncher {
@@ -449,7 +461,7 @@ describe('password_manager in the shipped manifests', () => {
       version: string;
       userConfig: Record<string, { type?: string; default?: unknown; description?: string }>;
     };
-    expect(plugin.version).toBe('2.26.1');
+    expect(plugin.version).toBe('2.26.2');
     const setting = plugin.userConfig.password_manager;
     expect(setting, `${name} declares password_manager`).toBeDefined();
     expect(setting.type).toBe('boolean');
@@ -521,7 +533,7 @@ describe('password_manager in the shipped manifests', () => {
       expect(readme).toContain('search.json.mozlz4');
     }
     expect(readFileSync(path.join(universalDir, 'README.md'), 'utf8')).toContain('native-unavailable');
-    expect(readFileSync(path.join(camoufoxDir, 'README.md'), 'utf8')).toContain('**2.26.1**');
+    expect(readFileSync(path.join(camoufoxDir, 'README.md'), 'utf8')).toContain('**2.26.2**');
   });
 });
 
@@ -1330,6 +1342,281 @@ describe('the overlay build mechanics', () => {
     expect(overlays.cleanStaleTemps({ pluginDataDir: fixture.pluginData }).removed).not.toContain(
       'not-a-temp',
     );
+  });
+});
+
+// --- the overlay session leases --------------------------------------------
+// A pid no supported platform can hand out: Linux caps pids at 4194304 by
+// default, macOS at ~99999, and Windows rejects 2^31-1 with ESRCH.
+const DEAD_PID = 2_147_483_647;
+
+function leaseTarget(): string {
+  const target = path.join(tempRoot('camoufox-leases-'), 'overlay');
+  mkdirSync(target, { recursive: true });
+  return target;
+}
+
+function writeLease(target: string, name: string, content: unknown): string {
+  const file = path.join(target, name);
+  writeFileSync(file, typeof content === 'string' ? content : JSON.stringify(content));
+  return file;
+}
+
+describe('the overlay session leases', () => {
+  it('prunes dead, corrupt, foreign, invalid-pid and recycled leases, keeping live launchers, unknown and own', () => {
+    const target = leaseTarget();
+    const own = `.session-${process.pid}.json`;
+    const leases: Record<string, unknown> = {
+      '.session-424242.json': { engine: 'camoufox', pid: 424242 }, // dead pid
+      '.session-1001.json': 'not json', // corrupt
+      '.session-1002.json': { engine: 'cloak', pid: 2000 }, // foreign engine
+      '.session-1003.json': { engine: 'camoufox', pid: 0 }, // invalid pid
+      '.session-1004.json': { engine: 'camoufox', pid: 1.5 }, // invalid pid
+      '.session-1005.json': { engine: 'camoufox' }, // missing pid
+      '.session-2001.json': { engine: 'camoufox', pid: 2001 }, // pid recycled by another program
+      '.session-2002.json': { engine: 'camoufox', pid: 2002 }, // live launcher
+      '.session-2003.json': { engine: 'camoufox', pid: 2003 }, // kind unknown -> keep
+      '.session-2004.json': { engine: 'camoufox', pid: 2004 }, // probe throws -> unknown -> keep
+      [own]: { engine: 'camoufox', pid: process.pid }, // this process
+    };
+    for (const [name, content] of Object.entries(leases)) writeLease(target, name, content);
+    writeFileSync(path.join(target, 'overlay.json'), '{"version":1}');
+    writeFileSync(path.join(target, 'README.txt'), 'keep');
+    const probed: number[] = [];
+    const kinds: Record<number, string> = { 2001: 'other', 2002: 'launcher' };
+    const result = overlays.pruneStaleLeases(
+      target,
+      (pid) => pid !== 424242,
+      (pid) => {
+        probed.push(pid);
+        if (pid === 2004) throw new Error('process probe unavailable');
+        return kinds[pid] ?? null;
+      },
+    );
+    expect(result.removed.sort()).toEqual(
+      [
+        '.session-424242.json',
+        '.session-1001.json',
+        '.session-1002.json',
+        '.session-1003.json',
+        '.session-1004.json',
+        '.session-1005.json',
+        '.session-2001.json',
+      ].sort(),
+    );
+    expect(result.kept.sort()).toEqual(
+      ['.session-2002.json', '.session-2003.json', '.session-2004.json', own].sort(),
+    );
+    for (const name of result.removed) {
+      expect(existsSync(path.join(target, name))).toBe(false);
+    }
+    for (const name of result.kept) {
+      expect(existsSync(path.join(target, name))).toBe(true);
+    }
+    expect(existsSync(path.join(target, 'overlay.json'))).toBe(true);
+    expect(existsSync(path.join(target, 'README.txt'))).toBe(true);
+    // Live pids other than our own are identified; dead, corrupt, foreign,
+    // invalid and our own leases never reach the process probe.
+    expect(probed.sort()).toEqual([2001, 2002, 2003, 2004].sort());
+    expect(probed).not.toContain(process.pid);
+  });
+
+  it('keeps an unremovable lease and still fails closed', () => {
+    const target = leaseTarget();
+    // A directory where a lease file belongs cannot be removed by rmSync(force)
+    // without recursion: the prune keeps it and overlayInUse still refuses.
+    const blocked = path.join(target, '.session-3001.json');
+    mkdirSync(blocked);
+    writeLease(target, '.session-424242.json', { engine: 'camoufox', pid: DEAD_PID });
+    const result = overlays.pruneStaleLeases(
+      target,
+      () => false,
+      () => 'other',
+    );
+    expect(result.removed).toEqual(['.session-424242.json']);
+    expect(result.kept).toEqual(['.session-3001.json']);
+    expect(existsSync(blocked)).toBe(true);
+    expect(
+      overlays.overlayInUse(
+        target,
+        () => false,
+        () => 'other',
+      ),
+    ).toBe(true);
+  });
+
+  it('overlayInUse is false once every lease is dead, corrupt or recycled', () => {
+    const target = leaseTarget();
+    writeLease(target, '.session-424242.json', { engine: 'camoufox', pid: 424242 });
+    writeLease(target, '.session-2001.json', { engine: 'camoufox', pid: 2001 });
+    writeLease(target, '.session-1001.json', 'not json');
+    writeLease(target, '.session-1002.json', { engine: 'cloak', pid: 2000 });
+    expect(
+      overlays.overlayInUse(
+        target,
+        (pid) => pid !== 424242,
+        () => 'other',
+      ),
+    ).toBe(false);
+    expect(readdirSync(target)).toEqual([]);
+  });
+
+  it('overlayInUse stays true for a live launcher, an unknown pid and our own lease', () => {
+    const target = leaseTarget();
+    // Live launcher: the overlay is genuinely in use and its lease stays.
+    const launcher = writeLease(target, '.session-2002.json', { engine: 'camoufox', pid: 2002 });
+    expect(
+      overlays.overlayInUse(
+        target,
+        () => true,
+        () => 'launcher',
+      ),
+    ).toBe(true);
+    expect(existsSync(launcher)).toBe(true);
+    // Unknown kind, and a probe that throws, fail closed and keep the lease.
+    const unknown = writeLease(target, '.session-2003.json', { engine: 'camoufox', pid: 2003 });
+    expect(
+      overlays.overlayInUse(
+        target,
+        () => true,
+        () => null,
+      ),
+    ).toBe(true);
+    expect(
+      overlays.overlayInUse(
+        target,
+        () => true,
+        () => {
+          throw new Error('process probe unavailable');
+        },
+      ),
+    ).toBe(true);
+    expect(existsSync(unknown)).toBe(true);
+    // This process's own lease is never probed or pruned.
+    const own = writeLease(target, `.session-${process.pid}.json`, {
+      engine: 'camoufox',
+      pid: process.pid,
+    });
+    let askedOwn = false;
+    expect(
+      overlays.overlayInUse(
+        target,
+        () => true,
+        (pid) => {
+          if (pid === process.pid) askedOwn = true;
+          return 'other';
+        },
+      ),
+    ).toBe(true);
+    expect(askedOwn).toBe(false);
+    expect(existsSync(own)).toBe(true);
+  });
+
+  it('fails closed when the overlay directory cannot be read', () => {
+    const root = tempRoot('camoufox-leases-unreadable-');
+    expect(overlays.overlayInUse(path.join(root, 'missing'))).toBe(true);
+    const file = path.join(root, 'not-a-directory');
+    writeFileSync(file, 'x');
+    expect(overlays.overlayInUse(file)).toBe(true);
+    expect(overlays.pruneStaleLeases(path.join(root, 'missing'))).toEqual({ removed: [], kept: [] });
+  });
+
+  it('releaseOverlay removes exactly its own lease file and is idempotent', () => {
+    const target = leaseTarget();
+    const own = writeLease(target, '.session-5555.json', { engine: 'camoufox', pid: 5555 });
+    const other = writeLease(target, '.session-5556.json', { engine: 'camoufox', pid: 5556 });
+    const marker = path.join(target, 'overlay.json');
+    writeFileSync(marker, '{"version":1}');
+    overlays.releaseOverlay(target, 5555);
+    expect(existsSync(own)).toBe(false);
+    expect(existsSync(other)).toBe(true);
+    expect(existsSync(marker)).toBe(true);
+    overlays.releaseOverlay(target, 5555);
+    expect(existsSync(other)).toBe(true);
+    overlays.releaseOverlay(target, 9999);
+    overlays.releaseOverlay(path.join(target, 'missing'), 5555);
+    // leaseOverlay writes this process's own lease; releaseOverlay defaults to it.
+    overlays.leaseOverlay(target);
+    const leaseFile = path.join(target, `.session-${process.pid}.json`);
+    expect(JSON.parse(readFileSync(leaseFile, 'utf8'))).toEqual({
+      engine: 'camoufox',
+      pid: process.pid,
+    });
+    overlays.releaseOverlay(target);
+    expect(existsSync(leaseFile)).toBe(false);
+    expect(existsSync(other)).toBe(true);
+    overlays.releaseOverlay(target);
+    expect(existsSync(other)).toBe(true);
+  });
+
+  it('registers one exit hook per target as hygiene', () => {
+    const before = process.listenerCount('exit');
+    const first = leaseTarget();
+    overlays.leaseOverlay(first);
+    overlays.leaseOverlay(first);
+    expect(process.listenerCount('exit')).toBe(before + 1);
+    const second = leaseTarget();
+    overlays.leaseOverlay(second);
+    expect(process.listenerCount('exit')).toBe(before + 2);
+    const leaseFile = `.session-${process.pid}.json`;
+    expect(existsSync(path.join(first, leaseFile))).toBe(true);
+    expect(existsSync(path.join(second, leaseFile))).toBe(true);
+  });
+
+  it('recovers an unverified overlay after a dead launcher lease is pruned', async () => {
+    const fixture = buildFixture();
+    expect((await runApply(fixture)).result.status).toBe('applied');
+    // Forget the applied record, so the next start must consult overlayInUse,
+    // and leave a lease from a launcher that is gone (taskkill /F, crash).
+    rmSync(path.join(fixture.pluginData, 'config', 'camoufox', 'password-manager.json'), {
+      force: true,
+    });
+    const deadLease = `.session-${DEAD_PID}.json`;
+    writeLease(fixture.target, deadLease, { engine: 'camoufox', pid: DEAD_PID });
+    const second = await runApply(fixture);
+    expect(second.result.status).toBe('applied');
+    expect(second.probeCalls).toBe(1);
+    expect(existsSync(path.join(fixture.target, deadLease))).toBe(false);
+    expect(record(fixture)).toMatchObject({ status: 'applied', verified: true });
+  });
+
+  it('prunes a dead launcher lease so a rebuild and re-verification can proceed', async () => {
+    const fixture = buildFixture();
+    expect((await runApply(fixture)).result.status).toBe('applied');
+    writeLease(fixture.target, `.session-${DEAD_PID}.json`, { engine: 'camoufox', pid: DEAD_PID });
+    const changed = {
+      ...BUILD_POLICY,
+      policies: { ...BUILD_POLICY.policies, DisablePocket: true },
+    };
+    writeFileSync(
+      path.join(fixture.buildDir, 'distribution', 'policies.json'),
+      `${JSON.stringify(changed, null, 2)}\n`,
+    );
+    const second = await runApply(fixture);
+    expect(second.result.status).toBe('applied');
+    expect(second.probeCalls).toBe(1);
+    expect(existsSync(path.join(fixture.target, `.session-${DEAD_PID}.json`))).toBe(false);
+  });
+
+  it('keeps the probe blocked while a live lease holds the overlay, then applies once released', async () => {
+    const fixture = buildFixture();
+    await runApply(fixture);
+    // Forget the applied record, so the next start must consult overlayInUse.
+    rmSync(path.join(fixture.pluginData, 'config', 'camoufox', 'password-manager.json'), {
+      force: true,
+    });
+    const ownLease = `.session-${process.pid}.json`;
+    writeLease(fixture.target, ownLease, { engine: 'camoufox', pid: process.pid });
+    const blocked = await runApply(fixture);
+    expect(blocked.result.status).toBe('blocked-by-overlay');
+    expect(blocked.result.executable).toBe(fixture.binary);
+    expect(blocked.probeCalls).toBe(0);
+    expect(blocked.logs.join('\n')).toContain('in use');
+    expect(existsSync(path.join(fixture.target, ownLease))).toBe(true);
+    overlays.releaseOverlay(fixture.target);
+    const recovered = await runApply(fixture);
+    expect(recovered.result.status).toBe('applied');
+    expect(recovered.probeCalls).toBe(1);
   });
 });
 

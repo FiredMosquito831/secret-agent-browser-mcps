@@ -19,6 +19,7 @@
 // source build, and a tree without our marker is never used, overwritten or
 // removed. Node's recursive removal deletes junction entries, not their targets.
 
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   closeSync,
@@ -575,10 +576,98 @@ function livePid(pid) {
   }
 }
 
-// A lease belongs to the launcher, which stays alive for the wrapper's lifetime.
-// Unknown/unreadable leases fail closed; dead PIDs do not block a later start.
-export function overlayInUse(target, pidAlive = livePid) {
+// What a live pid actually is, on Windows: only a camoufox launcher process
+// can hold a lease. A dead launcher's pid is routinely recycled by unrelated
+// processes (chrome, node, conhost, system services), and pid-liveness alone
+// then reports the overlay "in use" forever (observed 2026-12-13: 449 stale
+// leases, 19 live-but-unrelated pids, overlay permanently blocked). The
+// command line is the identity check; an unknown kind returns null and the
+// caller fails closed (keeps the lease). Non-Windows has no such probe: the
+// overlay itself is Windows-only, so pid liveness remains the rule there.
+const processKindCache = new Map();
+function defaultProcessKind(pid) {
+  if (process.platform !== 'win32' || !Number.isInteger(pid) || pid < 1) return null;
+  if (processKindCache.has(pid)) return processKindCache.get(pid);
+  let kind = null;
   try {
+    const filter = `ProcessId=${pid}`;
+    const out = execFileSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        `(Get-CimInstance Win32_Process -Filter "${filter}").CommandLine`,
+      ],
+      { encoding: 'utf8', timeout: 8000, windowsHide: true },
+    );
+    const commandLine = String(out ?? '');
+    if (commandLine) kind = commandLine.includes('launch-camoufox') ? 'launcher' : 'other';
+  } catch {
+    kind = null;
+  }
+  processKindCache.set(pid, kind);
+  return kind;
+}
+
+// Remove lease files that no longer protect a running overlay session: corrupt
+// or foreign leases, dead pids, and live pids that are not camoufox launchers
+// (recycled). Our own lease, a live launcher and an unidentified live pid are
+// kept. Best effort per file: a lease that cannot be removed stays and keeps
+// failing closed in overlayInUse. Returns the removed and kept file names.
+export function pruneStaleLeases(target, pidAlive = livePid, processKind = defaultProcessKind) {
+  const removed = [];
+  const kept = [];
+  let names;
+  try {
+    names = readdirSync(target);
+  } catch {
+    return { removed, kept };
+  }
+  for (const name of names) {
+    if (!/^\.session-\d+\.json$/u.test(name)) continue;
+    const file = path.join(target, name);
+    const lease = readJsonFile(file);
+    let stale = false;
+    if (lease?.engine !== OVERLAY_ENGINE || !Number.isInteger(lease?.pid) || lease.pid < 1) {
+      stale = true;
+    } else if (lease.pid === process.pid) {
+      stale = false;
+    } else if (!pidAlive(lease.pid)) {
+      stale = true;
+    } else {
+      let kind = null;
+      try {
+        kind = processKind(lease.pid);
+      } catch {
+        kind = null;
+      }
+      stale = kind === 'other';
+    }
+    if (!stale) {
+      kept.push(name);
+      continue;
+    }
+    try {
+      rmSync(file, { force: true });
+      if (!existsSync(file)) {
+        removed.push(name);
+        continue;
+      }
+    } catch {
+      // Fall through: an unremovable lease is kept and still fails closed.
+    }
+    kept.push(name);
+  }
+  return { removed, kept };
+}
+
+// A lease belongs to the launcher, which stays alive for the wrapper's lifetime.
+// Stale leases are pruned first (see pruneStaleLeases); whatever remains with a
+// live pid still fails closed.
+export function overlayInUse(target, pidAlive = livePid, processKind = defaultProcessKind) {
+  try {
+    pruneStaleLeases(target, pidAlive, processKind);
     for (const name of readdirSync(target)) {
       if (!/^\.session-\d+\.json$/u.test(name)) continue;
       const lease = readJsonFile(path.join(target, name));
@@ -590,6 +679,16 @@ export function overlayInUse(target, pidAlive = livePid) {
   }
 }
 
+export function releaseOverlay(target, pid = process.pid) {
+  try {
+    rmSync(path.join(target, `.session-${pid}.json`), { force: true });
+  } catch {
+    // A leftover lease is pruned as stale by the next start.
+  }
+}
+
+const leaseExitHooks = new Set();
+
 export function leaseOverlay(target) {
   writeFileAtomic(
     path.join(target, `.session-${process.pid}.json`),
@@ -598,6 +697,13 @@ export function leaseOverlay(target) {
       pid: process.pid,
     }),
   );
+  // Hygiene only: a launcher killed outright never runs 'exit', so stale-lease
+  // pruning above remains the real recovery path. One hook per target.
+  const key = `${target}#${process.pid}`;
+  if (!leaseExitHooks.has(key)) {
+    leaseExitHooks.add(key);
+    process.on('exit', () => releaseOverlay(target));
+  }
 }
 
 // Serialize creation/probing/off/pruning across profiles in one plugin data dir.
