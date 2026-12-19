@@ -27,6 +27,13 @@ PASSWORD_PREFS = {
     'signon.rememberSignons': True,
     'signon.autofillForms': True,
     'signon.autofillForms.http': False,
+    'browser.formfill.enable': True,
+    'browser.urlbar.autoFill': True,
+    'extensions.formautofill.addresses.enabled': True,
+    'extensions.formautofill.creditCards.enabled': True,
+    'extensions.formautofill.addresses.supported': 'on',
+    'extensions.formautofill.creditCards.supported': 'on',
+    'privacy.clearOnShutdown_v2.formdata': False,
 }
 
 
@@ -150,7 +157,7 @@ class Cases:
             )
             assert stored['fingerprint'] == options['fingerprint']
 
-    def test_prefs_state_merges_the_same_three_prefs(self):
+    def test_prefs_state_merges_the_same_prefs(self):
         with tempfile.TemporaryDirectory() as root:
             profile = self.profile(root)
             env = self.env(
