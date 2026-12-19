@@ -26,8 +26,8 @@ config so it cannot silently bypass the overlay (the search transform and - with
 `password_manager` on - the password policies live in the overlay's own
 `distribution/policies.json`, so no pref is needed for search). When the password
 keys are in that document the launcher also sets
-`STEALTH_PASSWORD_MANAGER_STATE=overlay`, and this entry merges the three signon
-prefs into the same per-profile `CAMOUFOX_MCP_CONFIG` the identity uses (one
+`STEALTH_PASSWORD_MANAGER_STATE=overlay`, and this entry merges the saved-login
+and autofill prefs into the same per-profile `CAMOUFOX_MCP_CONFIG` the identity uses (one
 file, never two writers racing). A build that no longer locks the login manager
 off is used as-is with the same prefs (`state=prefs`). Nothing here formats, reads
 or logs a credential: the plugin never opens the profile's login store. With the
@@ -71,15 +71,24 @@ PASSWORD_MANAGER_STATES = (PASSWORD_MANAGER_STATE_OVERLAY, PASSWORD_MANAGER_STAT
 OVERLAY_STATE_ENV = 'STEALTH_CAMOUFOX_OVERLAY_STATE'
 OVERLAY_STATE_APPLIED = 'applied'
 PASSWORD_LOG_PREFIX = 'camoufox passwords:'
-# The three prefs this setting owns. Plain-HTTP autofill stays off (USER DECISION
-# P3); address/credit-card autofill and form history are not touched (P9).
-# `toolkit.policies.perUserDir` is deliberately never set: with the overlay the
-# install policies are already the modified ones, and that pref with no readable
-# file disables every policy (the 2.15.0 finding).
+# The prefs this setting owns (mirror of PASSWORD_MANAGER_PREFS in
+# lib/password-manager.mjs). Plain-HTTP autofill stays off (USER DECISION P3);
+# form history and address/credit-card autofill ARE included (2.27.0, Q1 = A,
+# reversing the earlier P9 exclusion), including keeping saved form data across
+# shutdowns. `toolkit.policies.perUserDir` is deliberately never set: with the
+# overlay the install policies are already the modified ones, and that pref with
+# no readable file disables every policy (the 2.15.0 finding).
 PASSWORD_PREFS = {
     'signon.rememberSignons': True,
     'signon.autofillForms': True,
     'signon.autofillForms.http': False,
+    'browser.formfill.enable': True,
+    'browser.urlbar.autoFill': True,
+    'extensions.formautofill.addresses.enabled': True,
+    'extensions.formautofill.creditCards.enabled': True,
+    'extensions.formautofill.addresses.supported': 'on',
+    'extensions.formautofill.creditCards.supported': 'on',
+    'privacy.clearOnShutdown_v2.formdata': False,
 }
 # The one user key that would silently win over the launcher's overlay
 # executable: the wrapper turns `camoufoxOptions.executable_path` into an explicit
@@ -473,7 +482,7 @@ def password_manager_enabled(env=None) -> bool:
 
     `overlay` means the plugin-owned overlay build is in use; `prefs` means the
     build no longer locks the manager off and the stock build gets the prefs.
-    Both merge the same three signon prefs.
+    Both merge the same saved-login and autofill prefs.
     """
     source = os.environ if env is None else env
     value = source.get(PASSWORD_MANAGER_STATE_ENV)
@@ -488,10 +497,10 @@ def overlay_applied(env=None) -> bool:
 
 
 def merge_password_prefs(config):
-    """Merge the three prefs this setting owns into a wrapper config document.
+    """Merge the prefs this setting owns into a wrapper config document.
 
-    The user's other keys and their other `firefox_user_prefs` are preserved; our
-    three win in the plugin-data copy. Returns a list of pref names that the user's
+    The user's other keys and their other `firefox_user_prefs` are preserved; ours
+    win in the plugin-data copy. Returns a list of pref names that the user's
     config already set to a different value (for one honest log line), or None
     when the document cannot hold prefs at all.
     """
@@ -538,7 +547,7 @@ def apply_password_manager(env=None, log=_password_log):
 
     Two independent inputs: the overlay state (`applied` => strip a bypassing
     user `camoufoxOptions.executable_path` from the plugin-data copy) and the
-    saved-login state (`overlay`/`prefs` => merge the three signon prefs). The
+    saved-login state (`overlay`/`prefs` => merge the saved-login and autofill prefs). The
     search transform needs no pref at all: it lives in the overlay's policy
     document. Never raises for a normal failure path and never starts a browser:
     the overlay and its verification belong to the launcher. Returns a small

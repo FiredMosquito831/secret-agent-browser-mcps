@@ -36,14 +36,15 @@ import { afterEach, describe, expect, it } from 'vitest';
 //   - the overlay mechanics: plan, hardlink/junction recipe, copy fallback,
 //     free-space and junction guards, marker, integrity, swap, removal, pruning;
 //   - the policy transform: the search block is replaced by exactly
-//     { Default: "Google", PreventInstalls: false } and the two password values
-//     are flipped only when password_manager is on, with every other byte kept;
+//     { Default: "Google", PreventInstalls: false, Add } and the two password
+//     values are flipped only when password_manager is on (with the form-history
+//     lock relaxed and formautofill kept, 2.27.0), with every other byte kept;
 //   - the apply flow: the overlay is always on for camoufox, creation,
 //     verification, caching, every failure path, the prefs-only path, the
 //     one-time search migration (backup + marker) and the off path (no password
 //     keys, overlay still on);
-//   - the entry point's three prefs, the user executable_path strip and the
-//     overlay state (tests/python);
+//   - the entry point's saved-login/autofill prefs, the user executable_path
+//     strip and the overlay state (tests/python);
 //   - the broker report: off adds no password key anywhere, search keys appear
 //     for the camoufox engine only, on reports what happened and the engines that
 //     cannot apply it say so.
@@ -92,7 +93,7 @@ interface PasswordModule {
   PASSWORD_MANAGER_STATE_OVERLAY: string;
   PASSWORD_MANAGER_STATE_PREFS: string;
   PASSWORD_MANAGER_STATE_APPLIED: string;
-  PASSWORD_MANAGER_PREFS: Record<string, boolean>;
+  PASSWORD_MANAGER_PREFS: Record<string, unknown>;
   PASSWORD_MANAGER_APPLIED_SENTENCE: string;
   PASSWORD_MANAGER_PREFS_SENTENCE: string;
   PASSWORD_MANAGER_WINDOWS_DEAD_PATH_NOTE: string;
@@ -461,7 +462,7 @@ describe('password_manager in the shipped manifests', () => {
       version: string;
       userConfig: Record<string, { type?: string; default?: unknown; description?: string }>;
     };
-    expect(plugin.version).toBe('2.26.2');
+    expect(plugin.version).toBe('2.27.0');
     const setting = plugin.userConfig.password_manager;
     expect(setting, `${name} declares password_manager`).toBeDefined();
     expect(setting.type).toBe('boolean');
@@ -475,6 +476,15 @@ describe('password_manager in the shipped manifests', () => {
       'prompt-injected',
       'browser_snapshot',
       'plain HTTP stays off',
+      'Address/credit-card autofill and form',
+      'history are enabled too',
+      'formautofill kept',
+      'Yahoo! JAPAN',
+      'Yahoo',
+      'Brave',
+      'Ecosia',
+      'Qwant',
+      'Startpage',
       'copy-keep',
       'profile-copy.mjs',
       'PasswordManagerEnabled',
@@ -533,7 +543,7 @@ describe('password_manager in the shipped manifests', () => {
       expect(readme).toContain('search.json.mozlz4');
     }
     expect(readFileSync(path.join(universalDir, 'README.md'), 'utf8')).toContain('native-unavailable');
-    expect(readFileSync(path.join(camoufoxDir, 'README.md'), 'utf8')).toContain('**2.26.2**');
+    expect(readFileSync(path.join(camoufoxDir, 'README.md'), 'utf8')).toContain('**2.27.0**');
   });
 });
 
@@ -549,6 +559,13 @@ describe('the shared password-manager helpers', () => {
       'signon.rememberSignons': true,
       'signon.autofillForms': true,
       'signon.autofillForms.http': false,
+      'browser.formfill.enable': true,
+      'browser.urlbar.autoFill': true,
+      'extensions.formautofill.addresses.enabled': true,
+      'extensions.formautofill.creditCards.enabled': true,
+      'extensions.formautofill.addresses.supported': 'on',
+      'extensions.formautofill.creditCards.supported': 'on',
+      'privacy.clearOnShutdown_v2.formdata': false,
     });
     expect(Object.keys(library.PASSWORD_MANAGER_PREFS)).not.toContain('toolkit.policies.perUserDir');
     for (const value of [undefined, '', 'false', '0', 'no', 'off', ' FALSE ']) {
@@ -584,7 +601,7 @@ describe('the shared password-manager helpers', () => {
     ).toBeNull();
   });
 
-  it('replaces only the search block and the two password keys, and never mutates the source', () => {
+  it('replaces the search block, the password keys and the form-history lock, and never mutates the source', () => {
     const before = JSON.stringify(BUILD_POLICY);
     const managed = library.managedPolicy(BUILD_POLICY, { passwordOn: true }) as {
       policies: Record<string, unknown>;
@@ -593,10 +610,14 @@ describe('the shared password-manager helpers', () => {
     expect(JSON.stringify(BUILD_POLICY), 'the build document is never mutated').toBe(before);
     expect(managed.policies.PasswordManagerEnabled).toBe(true);
     expect(managed.policies.OfferToSaveLogins).toBe(true);
+    // 2.27.0: the setting promises autofill, so the form-history lock is
+    // relaxed and formautofill is kept installed (P9 reversed, Q1 = A).
+    expect(managed.policies.DisableFormHistory).toBe(false);
+    expect(managed.policies.Extensions).toEqual({ Uninstall: ['screenshots@mozilla.org'] });
     // The shipped block (Remove/Default None/Add None) is replaced by exactly the
-    // documented keys: the five stock engines, Google once as the default, no
-    // engine installs blocked and nothing locked. See the comment on
-    // SEARCH_ENGINE_SET for why explicit entries are required in this build.
+    // documented keys: the engine set, Google once as the default, no engine
+    // installs blocked and nothing locked. See the comment on SEARCH_ENGINE_SET
+    // for why explicit entries are required in this build.
     expect(managed.policies.SearchEngines).toEqual({
       Default: 'Google',
       PreventInstalls: false,
@@ -613,6 +634,8 @@ describe('the shared password-manager helpers', () => {
         ...BUILD_POLICY.policies,
         PasswordManagerEnabled: true,
         OfferToSaveLogins: true,
+        DisableFormHistory: false,
+        Extensions: { Uninstall: ['screenshots@mozilla.org'] },
         SearchEngines: {
           Default: 'Google',
           PreventInstalls: false,
@@ -622,7 +645,13 @@ describe('the shared password-manager helpers', () => {
     };
     expect(managed).toEqual(expected);
     for (const [key, value] of Object.entries(BUILD_POLICY.policies)) {
-      if (key === 'PasswordManagerEnabled' || key === 'OfferToSaveLogins' || key === 'SearchEngines') {
+      if (
+        key === 'PasswordManagerEnabled' ||
+        key === 'OfferToSaveLogins' ||
+        key === 'DisableFormHistory' ||
+        key === 'Extensions' ||
+        key === 'SearchEngines'
+      ) {
         continue;
       }
       expect(managed.policies[key], `${key}`).toEqual(value);
@@ -639,7 +668,8 @@ describe('the shared password-manager helpers', () => {
       expect(managed.policies, `${lockKey}`).not.toHaveProperty(lockKey);
     }
     // Password off (2.17.0): the search block is still replaced, the password
-    // values are untouched.
+    // values are untouched, and the stock form-history lock and formautofill
+    // uninstall survive byte-identical.
     const searchOnly = library.managedPolicy(BUILD_POLICY) as { policies: Record<string, unknown> };
     expect(searchOnly.policies.SearchEngines).toEqual({
       Default: 'Google',
@@ -648,18 +678,29 @@ describe('the shared password-manager helpers', () => {
     });
     expect(searchOnly.policies.PasswordManagerEnabled).toBe(false);
     expect(searchOnly.policies.OfferToSaveLogins).toBe(false);
+    expect(searchOnly.policies.DisableFormHistory).toBe(true);
+    expect(searchOnly.policies.Extensions).toEqual({
+      Uninstall: ['formautofill@mozilla.org', 'screenshots@mozilla.org'],
+    });
     expect(library.managedPolicy({})).toBeNull();
     expect(library.managedPolicy(null)).toBeNull();
     expect(library.managedPolicy({ policies: [] })).toBeNull();
   });
 
-  it('ships the five stock engines the build can no longer load itself', () => {
+  it('ships the engines the pinned build carries plus the policy-only Yahoo and Brave, with HTTPS templates and no partner codes', () => {
     expect(library.SEARCH_ENGINE_SET.map((entry: Record<string, string>) => entry.Name)).toEqual([
       'Google',
       'DuckDuckGo',
       'Bing',
       'Wikipedia (en)',
       'Perplexity',
+      'Yahoo! JAPAN',
+      'Ecosia',
+      'Qwant',
+      'Startpage',
+      '百度',
+      'Yahoo',
+      'Brave',
     ]);
     for (const entry of library.SEARCH_ENGINE_SET as Record<string, string>[]) {
       expect(entry.Method, `${entry.Name}`).toBe('GET');
@@ -679,8 +720,25 @@ describe('the shared password-manager helpers', () => {
         'https://www.bing.com/search?q={searchTerms}',
         'https://en.wikipedia.org/wiki/Special:Search?search={searchTerms}',
         'https://www.perplexity.ai/search?q={searchTerms}',
+        'https://search.yahoo.co.jp/search?p={searchTerms}',
+        'https://www.ecosia.org/search?q={searchTerms}',
+        'https://www.qwant.com/?q={searchTerms}',
+        'https://www.startpage.com/sp/search?q={searchTerms}',
+        'https://www.baidu.com/baidu?wd={searchTerms}',
+        'https://search.yahoo.com/search?p={searchTerms}',
+        'https://search.brave.com/search?q={searchTerms}',
       ],
     );
+    // The build keys policy engines by exact name and throws `duplicate-title`
+    // on a repeated name (`#addEngineToStore` -> `#getEngineByName`), so every
+    // name must be unique; "Yahoo" (classic) and "Yahoo! JAPAN" are two engines.
+    const names = library.SEARCH_ENGINE_SET.map((entry: Record<string, string>) => entry.Name);
+    expect(new Set(names).size, 'engine names are unique').toBe(names.length);
+    expect(names).toContain('Yahoo');
+    expect(names).toContain('Yahoo! JAPAN');
+    // Mojeek is carried neither by the build's configuration nor by Firefox's
+    // and is not seeded; the UI stays editable so a user can still add it.
+    expect(names).not.toContain('Mojeek');
   });
 
   it('decides when the search transform applies and asserts it is lock-free', () => {
@@ -1654,7 +1712,20 @@ describe('applyPasswordManager', () => {
       expect(readFileSync(overlays.overlayPolicyPath(fixture.target), 'utf8')).toContain(
         '"Default": "Google"',
       );
-      for (const name of ['Google', 'DuckDuckGo', 'Bing', 'Wikipedia (en)', 'Perplexity']) {
+      for (const name of [
+        'Google',
+        'DuckDuckGo',
+        'Bing',
+        'Wikipedia (en)',
+        'Perplexity',
+        'Yahoo! JAPAN',
+        'Ecosia',
+        'Qwant',
+        'Startpage',
+        '百度',
+        'Yahoo',
+        'Brave',
+      ]) {
         expect(
           readFileSync(overlays.overlayPolicyPath(fixture.target), 'utf8'),
           `policy names ${name}`,
@@ -2272,7 +2343,7 @@ describe('launcher wiring', () => {
 
 // --- the Python entry logic ------------------------------------------------
 describe('the Python saved-login logic', () => {
-  it('runs the Python suite for the three prefs and the executable-path strip', () => {
+  it('runs the Python suite for the saved-login and autofill prefs and the executable-path strip', () => {
     const candidates = process.platform === 'win32' ? ['python', 'py'] : ['python3', 'python'];
     let python: string | null = null;
     for (const candidate of candidates) {

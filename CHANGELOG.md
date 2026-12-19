@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 
 - Installer CLI is now version 1.1.1. This version bump triggers the fork's npm trusted-publishing workflow after merge to `main`.
+- Camoufox `password_manager` now delivers the full autofill its title promises: with the setting on, the overlay policy also relaxes `DisableFormHistory` and removes `formautofill@mozilla.org` from the extensions uninstall list, and the merged prefs grow from the three signon prefs to ten — form history, address-bar autofill, address and credit-card autofill, and keeping saved form data across shutdowns (plain-HTTP autofill stays off). The overlay's search restore is widened from five engines to the ten the pinned build's packaged configuration carries — Google (the default), DuckDuckGo, Bing, Wikipedia (en), Perplexity, Yahoo! JAPAN, Ecosia, Qwant, Startpage and 百度 — plus two policy-only additions the build's configuration does not define (Yahoo and Brave); the engine list stays editable, and Mojeek, which neither the build nor Firefox carries, is not seeded. With `password_manager` off the overlay policy keeps the build's form-history lock and formautofill uninstall unchanged.
 
 ### Fixed
 

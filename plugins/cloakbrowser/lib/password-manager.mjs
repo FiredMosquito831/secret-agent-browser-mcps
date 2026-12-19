@@ -16,14 +16,17 @@
 // `CAMOUFOX_EXECUTABLE_PATH`, which is the route the pinned wrapper honours.
 //
 // Two independent transforms feed that document:
-//   - the SEARCH transform is unconditional (2.17.0): the build's `SearchEngines`
-//     block is replaced by exactly `{ Default: "Google", PreventInstalls: false }`,
-//     which restores the stock engine list, seeds Google once and leaves the
-//     browser UI editable (the policy language has no lock for this block);
-//     explicit engine entries are never added, so each locale keeps its stock set;
+//   - the SEARCH transform is unconditional (2.17.0, widened 2.27.0): the build's
+//     `SearchEngines` block is replaced by `{ Default: "Google", PreventInstalls:
+//     false, Add: <engines> }`; the Add list carries the engines the build's own
+//     packaged configuration defines (the build can no longer load them itself),
+//     seeds Google once and leaves the browser UI editable (the policy language
+//     has no lock for this block);
 //   - the PASSWORD transform applies only when `password_manager` is on: the two
-//     password values become true and the entry point merges exactly the three
-//     signon prefs.
+//     password values become true, the form-history lock is relaxed and the
+//     formautofill system addon is kept (2.27.0, reversing the earlier P9 scope:
+//     the setting now means saved logins AND autofill), and the entry point merges
+//     the saved-login and autofill prefs.
 //
 // Creation, or any change to the source/managed document, is proved with one
 // short headless start whose temporary geolocation policy must answer `denied`;
@@ -98,21 +101,45 @@ export const CAMOUFOX_OVERLAY_STATE_APPLIED = 'applied';
 export const CAMOUFOX_OVERLAY_STATE_BLOCKED = 'blocked';
 export const CAMOUFOX_OVERLAY_STATE_STOCK = 'stock';
 
-// The search transform (2.17.0). The build policy hides every stock engine and
-// points the default at a policy-only dummy, and this Camoufox build hard-disables
-// its own app-provided engine configuration: `SearchEngineSelector` in
-// `browser/omni.ja` returns one inert `None` engine instead of reading the
-// packaged search-config-v2 (the source comment says "Camoufox ships no search
-// engines"), and `services.settings.server` is empty. Dropping `Remove`/`Add`
-// alone therefore restores nothing (measured 2026-10-27: a fresh profile on the
-// overlay still held only `None`). The one offline route the build supports is
-// the policy `Add` list, so the transform supplies the same five engines the
-// build's packaged configuration defines for its default environment (`en-US`,
-// region unknown), with each engine's public search URL and no partner codes
-// (the packaged variants carry partner parameters this build can never load;
-// inventing values would be worse). Google is seeded as the default once - the
-// policy language has no lock, so the user's later choice persists - and
-// `PreventInstalls: false` keeps the Add-engine UI usable (USER DECISION D2).
+// The search transform (2.17.0, widened 2.27.0). The build policy hides every
+// stock engine and points the default at a policy-only dummy, and this Camoufox
+// build hard-disables its own app-provided engine configuration:
+// `SearchEngineSelector` in `browser/omni.ja` returns one inert `None` engine
+// instead of reading the packaged search-config-v2 (the source comment says
+// "Camoufox ships no search engines"), and `services.settings.server` is empty.
+// Dropping `Remove`/`Add` alone therefore restores nothing (measured 2026-10-27:
+// a fresh profile on the overlay still held only `None`). The one offline route
+// the build supports is the policy `Add` list, which the build's SearchService
+// loads through `PolicySearchEngine` for any `Name`/`URLTemplate` (the policy
+// schema has no engine allowlist), so the transform supplies the engines the
+// build's own packaged configuration carries, each with its public search URL
+// and no partner codes (the packaged variants carry partner parameters this
+// build can never load; inventing values would be worse).
+//   2.27.0 widens the list from the five `en-US` engines to every general-purpose
+//   engine the pinned build's packaged `search-config-v2.json` defines, plus the
+//   two non-general engines the first list already had: Google, DuckDuckGo, Bing,
+//   Wikipedia (en), Perplexity, Yahoo! JAPAN, Ecosia, Qwant, Startpage and 百度
+//   (Baidu). Ecosia, Qwant, Startpage, Yahoo! JAPAN and 百度 are the build's
+//   `classification: "general"` entries, with the base URL and search-term
+//   parameter taken from that packaged configuration (the build also packages
+//   icons for most of these engines in its search-config-icons set, though a
+//   policy Added engine gets no icon unless an IconURL is given).
+//   Two more are POLICY-ONLY additions and the build's packaged configuration
+//   does not define them at all (no packaged name, classification, icon or URL
+//   template): Yahoo (`https://search.yahoo.com/search?p={searchTerms}`) and
+//   Brave (`https://search.brave.com/search?q={searchTerms}`). They work because
+//   the build's SearchService loads any Name/URLTemplate pair from the policy Add
+//   list (PolicySearchEngine), and the maintainer asked for them explicitly.
+//   Mojeek is carried neither by the pinned build's configuration nor by
+//   Firefox's, so it is not invented here; the UI stays editable, so any engine
+//   can still be added from the browser.
+// Engine names must be unique: the build's `#addEngineToStore` throws
+// `duplicate-title` when another engine already uses the same name (exact `==`
+// comparison in `#getEngineByName`), so `Yahoo` and `Yahoo! JAPAN` are distinct
+// engines and coexist; the ids (`policy-<Name>`) are distinct too.
+// Google is seeded as the default once - the policy language has no lock, so the
+// user's later choice persists - and `PreventInstalls: false` keeps the
+// Add-engine UI usable (USER DECISION D2).
 export const SEARCH_ENGINE_DEFAULT = 'Google';
 export const SEARCH_ENGINE_SET = Object.freeze([
   Object.freeze({
@@ -145,6 +172,48 @@ export const SEARCH_ENGINE_SET = Object.freeze([
     Method: 'GET',
     URLTemplate: 'https://www.perplexity.ai/search?q={searchTerms}',
   }),
+  Object.freeze({
+    Name: 'Yahoo! JAPAN',
+    Description: 'Yahoo! JAPAN',
+    Method: 'GET',
+    URLTemplate: 'https://search.yahoo.co.jp/search?p={searchTerms}',
+  }),
+  Object.freeze({
+    Name: 'Ecosia',
+    Description: 'Ecosia',
+    Method: 'GET',
+    URLTemplate: 'https://www.ecosia.org/search?q={searchTerms}',
+  }),
+  Object.freeze({
+    Name: 'Qwant',
+    Description: 'Qwant',
+    Method: 'GET',
+    URLTemplate: 'https://www.qwant.com/?q={searchTerms}',
+  }),
+  Object.freeze({
+    Name: 'Startpage',
+    Description: 'Startpage',
+    Method: 'GET',
+    URLTemplate: 'https://www.startpage.com/sp/search?q={searchTerms}',
+  }),
+  Object.freeze({
+    Name: '百度',
+    Description: 'Baidu',
+    Method: 'GET',
+    URLTemplate: 'https://www.baidu.com/baidu?wd={searchTerms}',
+  }),
+  Object.freeze({
+    Name: 'Yahoo',
+    Description: 'Yahoo Search',
+    Method: 'GET',
+    URLTemplate: 'https://search.yahoo.com/search?p={searchTerms}',
+  }),
+  Object.freeze({
+    Name: 'Brave',
+    Description: 'Brave Search',
+    Method: 'GET',
+    URLTemplate: 'https://search.brave.com/search?q={searchTerms}',
+  }),
 ]);
 export const SEARCH_ENGINES_POLICY = Object.freeze({
   Default: SEARCH_ENGINE_DEFAULT,
@@ -157,27 +226,37 @@ export const SEARCH_PROFILE_FILENAME = 'search.json.mozlz4';
 export const SEARCH_MIGRATION_MARKER_FILENAME = '.camoufox-search-migration.json';
 export const SEARCH_MIGRATION_MARKER_VERSION = 1;
 
-// The three prefs this setting owns. `signon.autofillForms.http` stays false: a
+// The prefs this setting owns. `signon.autofillForms.http` stays false: a
 // credential filled into an unencrypted page is a clear downgrade, and HTTPS is
-// unaffected (USER DECISION P3). Address/credit-card autofill and form history
-// are deliberately not touched (P9). `toolkit.policies.perUserDir` is never set:
-// with the overlay the install policies are already the modified ones, and that
-// pref with no readable file disables every policy (the 2.15.0 finding).
+// unaffected (USER DECISION P3). Form history and address/credit-card autofill
+// ARE included (2.27.0, Q1 = A, reversing the earlier P9 exclusion: the build's
+// camoufox.cfg defaults all of these off, its stock policy disables form history
+// and uninstalls the formautofill addon, and `privacy.clearOnShutdown_v2.formdata`
+// would erase saved form data at shutdown). `toolkit.policies.perUserDir` is
+// never set: with the overlay the install policies are already the modified ones,
+// and that pref with no readable file disables every policy (the 2.15.0 finding).
 export const PASSWORD_MANAGER_PREFS = Object.freeze({
   'signon.rememberSignons': true,
   'signon.autofillForms': true,
   'signon.autofillForms.http': false,
+  'browser.formfill.enable': true,
+  'browser.urlbar.autoFill': true,
+  'extensions.formautofill.addresses.enabled': true,
+  'extensions.formautofill.creditCards.enabled': true,
+  'extensions.formautofill.addresses.supported': 'on',
+  'extensions.formautofill.creditCards.supported': 'on',
+  'privacy.clearOnShutdown_v2.formdata': false,
 });
 
 export const PASSWORD_MANAGER_APPLIED_SENTENCE =
   'Saved logins are enabled for this profile through a plugin-owned Camoufox build overlay: Firefox may autofill ' +
   'credentials from the profile into matching login forms, and the page (and therefore the model) can read the ' +
-  'filled values; treat them as secrets.';
+  'filled values; treat them as secrets. Form history and address/credit-card autofill are enabled too.';
 
 export const PASSWORD_MANAGER_PREFS_SENTENCE =
   'Saved logins are enabled for this profile with the Camoufox build’s own policy: Firefox may autofill credentials ' +
   'from the profile into matching login forms, and the page (and therefore the model) can read the filled values; ' +
-  'treat them as secrets.';
+  'treat them as secrets. Form history and address/credit-card autofill are enabled too.';
 
 export const PASSWORD_MANAGER_NATIVE_NOTE =
   'Saved logins: mcp-camoufox 0.4.5 has no Firefox prefs input, so password_manager cannot be applied to the ' +
@@ -254,9 +333,13 @@ export function cloneJson(value) {
 
 // The managed document is derived from the build's own policy document. The
 // search block is replaced whenever the build carries one (unconditionally: this
-// is the 2.17.0 search restore), and the two password values are flipped only when
-// `password_manager` is on. Every other policy (telemetry, updates, extension
-// uninstall, form-history and profile-import locks) stays byte-identical.
+// is the 2.17.0 search restore, widened in 2.27.0). When `password_manager` is
+// on, the two password values are flipped, `DisableFormHistory` is relaxed and
+// the formautofill system addon is removed from the uninstall list (2.27.0: the
+// setting's title promises autofill, so the stock build's form-history lock and
+// addon uninstall — which would defeat it even with the password keys flipped —
+// are part of the transform). Every other policy (telemetry, updates, the
+// remaining extension uninstalls and profile-import locks) stays byte-identical.
 export function managedPolicy(buildPolicy, options = {}) {
   const { passwordOn = false } = isPlainObject(options) ? options : {};
   if (!isPlainObject(buildPolicy) || !isPlainObject(buildPolicy.policies)) {
@@ -269,6 +352,12 @@ export function managedPolicy(buildPolicy, options = {}) {
   if (passwordOn) {
     managed.policies.PasswordManagerEnabled = true;
     managed.policies.OfferToSaveLogins = true;
+    managed.policies.DisableFormHistory = false;
+    if (isPlainObject(managed.policies.Extensions) && Array.isArray(managed.policies.Extensions.Uninstall)) {
+      managed.policies.Extensions.Uninstall = managed.policies.Extensions.Uninstall.filter(
+        (id) => id !== 'formautofill@mozilla.org',
+      );
+    }
   }
   return managed;
 }
@@ -342,7 +431,7 @@ export function policyBytes(policy) {
 
 // True when the build's own policy switches the login manager off. A document
 // whose keys are absent or already true does not need an overlay: the stock build
-// plus the signon prefs is enough, and that is reported as `prefs`.
+// plus the saved-login and autofill prefs is enough, and that is reported as `prefs`.
 export function passwordPolicyLocked(buildPolicy) {
   if (!isPlainObject(buildPolicy) || !isPlainObject(buildPolicy.policies)) {
     return true;
@@ -603,12 +692,12 @@ function blockedResult(options) {
 // search block and, when the password setting is on, does not lock the manager).
 // A trees this plugin created for an older policy is retired here - marker,
 // containment and no-follow only - and a tree that is not ours is never touched.
-// The record then says `prefs` (the signon prefs apply to the stock build) or
+// The record then says `prefs` (the saved-login and autofill prefs apply to the stock build) or
 // `stock` (nothing to apply); either way search reports the stock list.
 function stockResult({ env, pluginDataDir, status, build, key, log, overlayOps, executable }) {
   delete env[PASSWORD_MANAGER_STATE_VAR];
   if (status === 'prefs') {
-    // The entry point merges the three signon prefs into the stock build.
+    // The entry point merges the saved-login and autofill prefs into the stock build.
     env[PASSWORD_MANAGER_STATE_VAR] = PASSWORD_MANAGER_STATE_PREFS;
   }
   env[CAMOUFOX_OVERLAY_STATE_VAR] = CAMOUFOX_OVERLAY_STATE_STOCK;
@@ -629,7 +718,7 @@ function stockResult({ env, pluginDataDir, status, build, key, log, overlayOps, 
   const note =
     status === 'prefs'
       ? 'Saved logins: this Camoufox build does not lock the password manager off, so the stock build is used ' +
-        'with the signon prefs and no overlay is created.'
+        'with the saved-login and autofill prefs and no overlay is created.'
       : null;
   try {
     writePasswordPolicyRecord(pluginDataDir, {
@@ -728,7 +817,7 @@ async function applyCamoufoxOverlayLocked(options) {
     });
   }
 
-  // The user config only matters when the signon prefs are merged. With the
+  // The user config only matters when the password/autofill prefs are merged. With the
   // password setting off the entry point touches the user's file only to strip a
   // bypassing `executable_path` from this session's copy, which cannot fail.
   if (passwordOn) {
@@ -1013,7 +1102,7 @@ async function applyCamoufoxOverlayLocked(options) {
     log(
       `camoufox overlay enabled: ${target} (${marker.mode}) carries the build's policies with ` +
         `${searchActive ? `the search block replaced by {Default: "${SEARCH_ENGINE_DEFAULT}"} and ` : ''}` +
-        `${passwordOn ? 'only PasswordManagerEnabled and OfferToSaveLogins set true' : 'no password change'}; ` +
+        `${passwordOn ? 'PasswordManagerEnabled, OfferToSaveLogins and form history enabled, formautofill kept' : 'no password change'}; ` +
         'the session runs that executable.',
     );
     pruneOverlays({

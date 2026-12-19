@@ -2888,7 +2888,7 @@ function passwordManagerFacts() {
       passwordManagerSource: 'prefs',
       passwordManagerNote:
         'Saved logins: this Camoufox build does not lock the password manager off, so the stock build is used ' +
-        'with the signon prefs and no overlay is created.',
+        'with the saved-login and autofill prefs and no overlay is created.',
     };
   }
   if (record.status === 'stock') {
@@ -2981,12 +2981,13 @@ function passwordManagerSentence() {
   return '';
 }
 
-// --- search engines (2.17.0) -------------------------------------------------
+// --- search engines (2.17.0, widened 2.27.0) ---------------------------------
 // The pinned Camoufox build replaces the stock search-engine list with one dummy
 // engine. The launcher's always-on overlay replaces that policy block with
-// `{ Default: "Google", PreventInstalls: false }`, which restores the build's own
-// per-locale engine set, seeds Google as the default once and leaves the browser
-// UI editable. This group is additive and appears for the camoufox engine only
+// `{ Default: "Google", PreventInstalls: false, Add: <engines> }`: the Add list
+// carries every engine the build's packaged configuration defines (2.27.0), it
+// seeds Google as the default once and leaves the browser UI editable. This
+// group is additive and appears for the camoufox engine only
 // (every other engine keeps its payload byte-identical): it says whether the
 // overlay carrying that policy is in use, what the default is, where the policy
 // file is, and - in one sentence - anything the user must know (a blocked
