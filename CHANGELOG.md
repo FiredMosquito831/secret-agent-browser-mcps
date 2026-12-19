@@ -14,6 +14,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Installer CLI is now version 1.1.1. This version bump triggers the fork's npm trusted-publishing workflow after merge to `main`.
 
+### Fixed
+
+- Camoufox overlay session leases are released when their launcher exits, and stale leases are pruned before the overlay is reported in use. Corrupt, foreign-engine, invalid-pid, dead-pid and recycled-pid leases are removed; a live launcher, an unidentified live pid and the session's own lease are kept and still fail closed, so a dead launcher's reused pid no longer blocks the overlay as `blocked-by-overlay` forever.
+
 ## [1.15.1] - 2026-10-18
 
 ### Fixed
