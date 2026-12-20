@@ -45,7 +45,7 @@ import {
 } from './spans.mjs';
 import { composeEnvironment } from './shim-runtime.mjs';
 
-const ENGINE_IDS = ['cloak', 'playwright', 'camoufox', 'camoufox-native', 'kameleo'];
+export const ENGINE_IDS = ['cloak', 'playwright', 'camoufox', 'camoufox-native', 'kameleo'];
 const WRITABLE_HARNESSES = new Set(['claude-code', 'codex', 'antigravity', 'opencode']);
 const D0_NOTICE =
   'Claude Code plugin-management installs are configured only through /plugin -> Configure. The npm/npx path is disjoint; no values are written by this CLI.';

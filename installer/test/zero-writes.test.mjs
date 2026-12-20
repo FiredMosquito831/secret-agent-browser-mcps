@@ -102,6 +102,7 @@ test('Phase 0 source has no write, rename, process or network calls', async () =
     'schema.mjs',
     'schema-validation.mjs',
     'settings-documents.mjs',
+    'tui.mjs',
   ]);
   for (const name of await readdir(src)) {
     if (!name.endsWith('.mjs') || !READ_ONLY.has(name)) continue;
