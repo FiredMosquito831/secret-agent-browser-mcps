@@ -656,8 +656,8 @@ test('a release whose bundled runtime is not newer is not installed (no downgrad
       assert.equal(result.status, 'up-to-date');
       assert.equal(result.reason, 'package-not-newer');
     }
-    // Newer package but its bundle still carries the installed (or older) runtime.
-    for (const bundled of ['0.0.1', '0.0.0']) {
+    // Newer package but its bundle carries an older runtime: refused.
+    for (const bundled of ['0.0.0']) {
       const root = await makeOldRoot({ cliVersion: '1.0.0', pluginVersion: '0.0.1' });
       const before = await readFile(join(root.root, 'current.json'), 'utf8');
       await server.setCandidate(await makeCandidate({ version: '9.0.0', pluginVersion: bundled }));
@@ -671,6 +671,74 @@ test('a release whose bundled runtime is not newer is not installed (no downgrad
       assert.equal(await readFile(join(root.root, 'current.json'), 'utf8'), before);
       assert.deepEqual(await listDir(join(root.root, 'engine')), ['0.0.1']);
     }
+  } finally {
+    await server.close();
+  }
+});
+
+test('a newer installer at the same runtime refreshes shim and cliVersion; an older runtime is refused', async () => {
+  const server = await startRegistry();
+  try {
+    const candidate = await makeCandidate({ version: '1.2.1', pluginVersion: '9.0.0' });
+    // The same runtime shipped again: the existing engine/9.0.0 matches the
+    // candidate bundle byte-for-byte and is reused.
+    const root = await makeOldRoot({ cliVersion: '1.2.0', pluginVersion: '9.0.0' });
+    for (const [relative, bytes] of candidate.engine) {
+      await mkdir(dirname(join(root.oldEngine, ...relative.split('/'))), { recursive: true });
+      await writeFile(join(root.oldEngine, ...relative.split('/')), bytes);
+    }
+    // Simulate new shim tooling in 1.2.1; dist/bin is not covered by bundle.json.
+    const tarball = tarForCandidate(candidate, {
+      mutate(entries) {
+        const index = entries.findIndex((entry) => entry.name === 'package/dist/bin/shim-runtime.mjs');
+        entries[index] = {
+          ...entries[index],
+          data: Buffer.from('// installer 1.2.1 shim runtime\n'),
+        };
+      },
+    });
+    await server.setRaw({
+      metadata: JSON.stringify(metadataFor(candidate, tarball, server.url)),
+      tarball,
+    });
+    const logs = [];
+    const fixedNow = Date.parse('2026-12-20T12:00:00.000Z');
+    const result = await runAutoUpdate({
+      dataRoot: root.root,
+      env: envFor(server.url),
+      now: () => fixedNow,
+      log: (line) => logs.push(line),
+    });
+    assert.equal(result.status, 'updated', JSON.stringify(result));
+    assert.deepEqual(result.from, { cliVersion: '1.2.0', pluginVersion: '9.0.0' });
+    assert.deepEqual(result.to, { cliVersion: '1.2.1', pluginVersion: '9.0.0' });
+    const current = await readJsonFile(join(root.root, 'current.json'));
+    assert.equal(current.cliVersion, '1.2.1');
+    assert.equal(current.pluginVersion, '9.0.0');
+    assert.equal(
+      await readFile(join(root.root, 'bin', 'shim-runtime.mjs'), 'utf8'),
+      '// installer 1.2.1 shim runtime\n',
+    );
+    assert.deepEqual(await listDir(join(root.root, 'engine')), ['9.0.0']);
+    assert.match(
+      logs[0],
+      /auto-update installed secret-agent-browser-mcps 1\.2\.1 \(runtime 9\.0\.0, was 9\.0\.0\)/,
+    );
+
+    // An older bundled runtime is refused even when the package version is newer.
+    const older = await makeCandidate({ version: '1.2.2', pluginVersion: '8.9.0' });
+    await server.setCandidate(older);
+    const olderRoot = await makeOldRoot({ cliVersion: '1.2.1', pluginVersion: '9.0.0' });
+    const before = await readFile(join(olderRoot.root, 'current.json'), 'utf8');
+    const refused = await runAutoUpdate({
+      dataRoot: olderRoot.root,
+      env: envFor(server.url),
+      now: () => fixedNow,
+    });
+    assert.equal(refused.status, 'up-to-date');
+    assert.equal(refused.reason, 'runtime-not-newer');
+    assert.equal(await readFile(join(olderRoot.root, 'current.json'), 'utf8'), before);
+    assert.deepEqual(await listDir(join(olderRoot.root, 'engine')), ['9.0.0']);
   } finally {
     await server.close();
   }

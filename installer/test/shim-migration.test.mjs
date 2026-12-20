@@ -180,3 +180,26 @@ test('a newer recorded installer cliVersion at the same runtime is refused as a 
   assert.deepEqual(check.jsonLines[0].writes, []);
   assert.deepEqual(await snapshotTree(tree.root), before);
 });
+
+test('sabm install leaves a same-runtime root with a newer recorded cliVersion untouched', async () => {
+  const tree = await makeTree('codex', 'user');
+  const installed = await invoke(
+    ['install', 'codex', '--from', SCHEMA_FROM, '--data-root', tree.dataRoot, '--json'],
+    tree,
+  );
+  assert.equal(installed.code, 0, installed.out);
+  const currentPath = join(tree.dataRoot, 'current.json');
+  const current = JSON.parse(await readFile(currentPath, 'utf8'));
+  // An auto-updated root can be at the same runtime with a newer installer.
+  current.cliVersion = '9.9.0';
+  await writeFile(currentPath, `${JSON.stringify(current, null, 2)}\n`);
+  const before = await snapshotTree(tree.root);
+  const again = await invoke(
+    ['install', 'codex', '--from', SCHEMA_FROM, '--data-root', tree.dataRoot, '--json'],
+    tree,
+  );
+  assert.equal(again.code, 0, again.out);
+  assert.equal(again.jsonLines[0].changed, false);
+  assert.deepEqual(again.jsonLines[0].writes, []);
+  assert.deepEqual(await snapshotTree(tree.root), before, 'a newer cliVersion is never downgraded');
+});

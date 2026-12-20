@@ -978,11 +978,14 @@ async function performUpdate({ root, current, currentText, env, options, nowMs }
     }
     const bundle = validateBundle(bundleJson, packageJson.version, packageJson.name);
     const pluginVersion = bundle.pluginVersion;
-    if (parseStableVersion(current.pluginVersion) !== null) {
-      if (compareVersions(pluginVersion, current.pluginVersion) <= 0) {
-        return { status: 'up-to-date', latest, reason: 'runtime-not-newer' };
-      }
-    } else if (pluginVersion === current.pluginVersion) {
+    // The package version (cliVersion) is already strictly newer here. Its
+    // bundled runtime may be newer (a plugin release) or the same (a shim or
+    // tooling-only installer release, which still refreshes bin/ and
+    // current.json's cliVersion); an older runtime is never installed.
+    const runtimeOlder =
+      parseStableVersion(current.pluginVersion) !== null &&
+      compareVersions(pluginVersion, current.pluginVersion) < 0;
+    if (runtimeOlder) {
       return { status: 'up-to-date', latest, reason: 'runtime-not-newer' };
     }
     const engineSrc = join(packageDir, 'dist', 'engine', pluginVersion);

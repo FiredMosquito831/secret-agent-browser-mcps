@@ -382,11 +382,17 @@ export async function installResult(options, context) {
   // entry is a no-op even before current.json exists (Phase 0 entries point at
   // the same stable shim). Since 2.28.0 the entry must also carry the requested
   // engine: an entry from an older installer, or one installed for another
-  // engine, is rewritten so STEALTH_ENGINE persists.
+  // engine, is rewritten so STEALTH_ENGINE persists. An older recorded
+  // installer cliVersion must be refreshed (the shim files come from it), but
+  // a root already at the same runtime with an equal or newer recorded
+  // cliVersion (for example after an automatic update) is left untouched:
+  // installing this CLI's older bundle must not silently downgrade it.
   const alreadyCurrent =
     state.status === 'present-ours' &&
     entryEnvironment(state.entry).STEALTH_ENGINE === engine &&
-    (!current || (current.pluginVersion === schema.pluginVersion && current.cliVersion === CLI_VERSION));
+    (!current ||
+      (current.pluginVersion === schema.pluginVersion &&
+        compareVersions(current.cliVersion ?? '0.0.0', CLI_VERSION) >= 0));
   const changed = !alreadyCurrent;
   let bundle = null;
   if (!options.dryRun && !alreadyCurrent) {

@@ -178,8 +178,10 @@ When a newer stable release exists, the shim downloads its published tarball and
 anything, verifies the registry's `dist.integrity` (sha512). It extracts only regular files under
 `package/` (absolute paths, `..`, links and symlinks are rejected), checks `package/name@version`,
 verifies every engine file against `dist/bundle.json`'s sha256 and that the bundled runtime is
-newer than the selected one, stages `engine/<version>/`, the shim files and `vendor/` under the
-data root, and records the previous pointer under `<data-root>/backups/`. It never runs npm or any
+newer than or equal to the selected one (an older runtime is never installed; a newer package at
+the same runtime is a shim/tooling release and refreshes `bin/` and `current.json`'s `cliVersion`),
+stages `engine/<version>/`, the shim files and `vendor/` under the data root, and records the
+previous pointer under `<data-root>/backups/`. It never runs npm or any
 lifecycle script and never modifies harness configuration, settings documents, profiles or Claude
 Code plugin data. Any failure, offline state, timeout or invalid payload leaves `current.json`
 unchanged and the known-good runtime starts; engine generations are retained (the automatic path
