@@ -167,6 +167,11 @@ function startBroker(options: BrokerOptions): BrokerSession {
   }
   if (options.handshakeGraceMs !== undefined) childEnv.STEALTH_HANDSHAKE_GRACE_MS = options.handshakeGraceMs;
   if (options.toolsListGraceMs !== undefined) childEnv.STEALTH_TOOLS_LIST_GRACE_MS = options.toolsListGraceMs;
+  // The budgets in this file measure the broker's handshake windows; the Windows
+  // job-guard helper's start-up wait (PowerShell, bounded but variable on a
+  // loaded runner) is orthogonal to them and is switched off so the windows
+  // start at a deterministic point. The guard has its own tests.
+  childEnv.STEALTH_PROCESS_JOB = '0';
   const child = spawn(process.execPath, [brokerPath], {
     stdio: ['pipe', 'pipe', 'pipe'],
     env: childEnv,

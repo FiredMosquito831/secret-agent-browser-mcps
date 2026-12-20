@@ -36,6 +36,14 @@ export function jobGuardDisabled(env = process.env) {
   return ['0', 'off', 'false', 'no'].includes(value);
 }
 
+// How long the broker waits for the helper's ASSIGNED answer before it stops
+// waiting and starts without the job guard. The helper is optional (the broker
+// and launcher tree kills remain), and its cost is PowerShell start-up plus the
+// Add-Type compile: about 0.35-0.7 s on a quiet machine, one to two seconds on a
+// loaded runner, occasionally longer. 6 s is well over that and still bounds the
+// broker's first answer on a machine where PowerShell hangs or is blocked.
+export const JOB_GUARD_READY_TIMEOUT_MS = 6000;
+
 // The launcher lets the wrapper close its browser cleanly after stdin EOF or an
 // idle exit; only then is the tree killed.
 export const LAUNCHER_SHUTDOWN_GRACE_MS = 20000;
@@ -545,7 +553,7 @@ export function createJobGuard(options = {}) {
     platform = process.platform,
     env = process.env,
     spawn: spawnProcess = spawn,
-    timeoutMs = 15000,
+    timeoutMs = JOB_GUARD_READY_TIMEOUT_MS,
     ownerPid = process.pid,
   } = options;
   if (platform !== 'win32') {

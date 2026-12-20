@@ -284,12 +284,17 @@ const BROKER_VERSION = readPluginVersion();
 // it; the backend's own answers are consumed when they arrive and the real tool
 // list is announced with notifications/tools/list_changed.
 //
-// Both windows are measured from process start, not from the backend spawn: the
-// client's connect window opens when the broker does, and the artifact-directory
-// probe can delay the spawn by up to 2 s. They are internal constants with an
-// environment override so a test can shorten them; they are deliberately NOT
-// plugin settings.
+// Both windows are measured from when the broker starts serving the client, not
+// from the backend spawn: the client's connect window opens when the broker
+// does, and the artifact-directory probe can delay the spawn by up to 2 s. On
+// POSIX that is process start. On Windows the broker first waits (bounded, see
+// lib/reap.mjs JOB_GUARD_READY_TIMEOUT_MS) for the job-guard helper to assign
+// it, and that wait must not eat the client's windows: the clock is set again
+// in brokerMain() the moment the broker is ready to read the client. They are
+// internal constants with an environment override so a test can shorten them;
+// they are deliberately NOT plugin settings.
 const PROCESS_STARTED_AT = Date.now();
+let startupClockStartedAt = PROCESS_STARTED_AT;
 const HANDSHAKE_GRACE_MS = startupGraceFromEnv('STEALTH_HANDSHAKE_GRACE_MS', 5000);
 const TOOLS_LIST_GRACE_MS = startupGraceFromEnv('STEALTH_TOOLS_LIST_GRACE_MS', 15000);
 // A tools/list that arrives after its process-start deadline still gives a warm
@@ -6132,13 +6137,13 @@ function clearAllStartupTimers() {
 }
 
 // How long this request may wait for the backend's own answer. initialize uses
-// the plain process-start deadline. tools/list keeps a floor, so a client that
+// the plain serving-start deadline. tools/list keeps a floor, so a client that
 // asks late still gives a warm backend a real chance to answer instead of
 // receiving a cold answer for a backend that would have replied at once; the
 // floor is capped by the grace, so a shortened test window stays exact.
 function startupWindowMs(method) {
   const remaining =
-    PROCESS_STARTED_AT + (method === 'initialize' ? HANDSHAKE_GRACE_MS : TOOLS_LIST_GRACE_MS) - Date.now();
+    startupClockStartedAt + (method === 'initialize' ? HANDSHAKE_GRACE_MS : TOOLS_LIST_GRACE_MS) - Date.now();
   if (method === 'initialize') {
     return Math.max(0, remaining);
   }
@@ -7319,6 +7324,9 @@ function startBackendAtStartup() {
 // start-up order is as before.
 async function brokerMain() {
   const guard = await jobGuard.ready;
+  // The broker is ready to serve the client now: the first-start handshake
+  // windows start here, so a slow job-guard helper never shortens them.
+  startupClockStartedAt = Date.now();
   if (guard.ok) {
     log('process job guard active: this broker and its backend tree are in a kill-on-close job object');
   } else if (process.platform === 'win32') {

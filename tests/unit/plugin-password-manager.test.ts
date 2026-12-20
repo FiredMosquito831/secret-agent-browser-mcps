@@ -2488,7 +2488,10 @@ function startBroker(options: {
     }
   });
   let nextId = 1;
-  const request = (method: string, params?: Record<string, unknown>, timeoutMs = 10000) => {
+  // budget: a broker start on Windows waits for the job-guard helper (bounded at 6 s in lib/reap.mjs)
+  // before it reads the client, and a loaded CI runner can stretch that to the bound; 30 s is the
+  // harness timeout, not a product limit.
+  const request = (method: string, params?: Record<string, unknown>, timeoutMs = 30000) => {
     const id = nextId++;
     child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, ...(params ? { params } : {}) })}\n`);
     return new Promise<JsonRpcResponse>((resolve, reject) => {

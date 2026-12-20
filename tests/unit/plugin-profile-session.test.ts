@@ -167,7 +167,10 @@ afterEach(async () => {
     await session.close();
   }
   for (const root of tempRoots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
+    // Two tests in this file start the real Camoufox launcher, which runs `uv python install`
+    // into the temp root; the broker's shutdown kills that process, and Windows can still hold
+    // uv's staging directory for a moment. rmSync retries EBUSY/EPERM on Windows (maxRetries).
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
@@ -262,7 +265,9 @@ function startBroker(options: BrokerOptions): BrokerSession {
     }
   });
   let nextId = 1;
-  const request = (method: string, params?: Record<string, unknown>, timeoutMs = 8000) => {
+  // budget: a broker start on Windows waits for the job-guard helper (bounded at 6 s in lib/reap.mjs)
+  // before it reads the client; 15 s is the harness timeout, not a product limit.
+  const request = (method: string, params?: Record<string, unknown>, timeoutMs = 15000) => {
     const id = nextId++;
     child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, ...(params ? { params } : {}) })}\n`);
     return new Promise<JsonRpcResponse>((resolve, reject) => {

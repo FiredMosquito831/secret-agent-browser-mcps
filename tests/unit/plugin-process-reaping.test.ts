@@ -55,6 +55,7 @@ interface ReapModule {
   BACKEND_IDLE_ENV: string;
   BACKEND_IDLE_DEFAULT_MS: number;
   PROCESS_JOB_ENV: string;
+  JOB_GUARD_READY_TIMEOUT_MS: number;
   LAUNCHER_SHUTDOWN_GRACE_MS: number;
   jobGuardDisabled: (env: Record<string, string | undefined>) => boolean;
   jobGuardEncodedCommand: (ownerPid?: number) => string;
@@ -708,6 +709,9 @@ describe('L3/L5 superviseWindowsChild', () => {
 describe('L1 job guard switch and POSIX behaviour', () => {
   it('is active only on win32 and can be switched off with STEALTH_PROCESS_JOB', async () => {
     expect(reap.PROCESS_JOB_ENV).toBe('STEALTH_PROCESS_JOB');
+    // The broker's wait for the helper is bounded: a slow or blocked PowerShell
+    // cannot stall the broker's first answer for longer than this.
+    expect(reap.JOB_GUARD_READY_TIMEOUT_MS).toBe(6000);
     expect(reap.jobGuardDisabled({ STEALTH_PROCESS_JOB: '0' })).toBe(true);
     expect(reap.jobGuardDisabled({ STEALTH_PROCESS_JOB: 'off' })).toBe(true);
     expect(reap.jobGuardDisabled({ STEALTH_PROCESS_JOB: '1' })).toBe(false);
@@ -819,18 +823,23 @@ function handle(message) {
       process.exit(7);
     }
     if (name === 'browser_orphan') {
-      // A middle process spawns a detached grandchild and exits: the grandchild
-      // keeps the middle pid as its parent, and that parent is gone, so a
-      // parent-chain walk from the launcher pid cannot find it.
+      // A middle process spawns a detached grandchild and exits: once the middle
+      // is gone the grandchild keeps the middle pid as its parent, and that
+      // parent is gone, so a parent-chain walk from the launcher pid cannot find
+      // it. The middle writes its own pid too, so the test can wait for it to
+      // exit before it breaks the launcher: while the middle is alive the
+      // grandchild is still a descendant of the launcher by parent id.
       const marker = path.join(PID_DIR || '.', 'orphan-' + instance + '.pid');
+      const middleMarker = path.join(PID_DIR || '.', 'orphan-middle-' + instance + '.pid');
       const middle = [
         "const { spawn } = require('node:child_process');",
         "const { writeFileSync } = require('node:fs');",
         "const g = spawn(process.execPath, ['-e', 'setInterval(()=>{}, 1000)'], { stdio: 'ignore', windowsHide: true, detached: true });",
         'writeFileSync(process.argv[1], String(g.pid));',
+        'writeFileSync(process.argv[2], String(process.pid));',
         'setTimeout(() => process.exit(0), 100);',
       ].join(' ');
-      spawn(process.execPath, ['-e', middle, marker], { stdio: 'ignore', windowsHide: true });
+      spawn(process.execPath, ['-e', middle, marker, middleMarker], { stdio: 'ignore', windowsHide: true });
       send({ jsonrpc: '2.0', id: message.id, result: { content: [{ type: 'text', text: JSON.stringify({ instance, orphan: true }) }], isError: false } });
       return;
     }
@@ -1203,6 +1212,13 @@ describe.skipIf(!WINDOWS)('Windows reaping: live processes (L1, L2, Q17, Q18)', 
     const orphanCall = await callTool(session, 'browser_orphan');
     expect(orphanCall.result?.isError).toBe(false);
     const orphan = await waitPid(pidDir, 'orphan-1.pid', 10000);
+    // The chain is only broken once the middle process has exited. On a loaded
+    // runner the 100 ms the middle waits before exiting can outlast the
+    // round-trip above; while it is alive the grandchild is still a descendant
+    // of the launcher by parent id and the exit-time tree walk would (rightly)
+    // stop it together with the middle.
+    const middle = await waitPid(pidDir, 'orphan-middle-1.pid', 10000);
+    expect(await pollUntil(() => !alive(middle), 8000, 50)).toBe(true);
     expect(alive(orphan)).toBe(true);
     // The launcher exits by itself (code 7) while the broker stays alive.
     const crash = await callTool(session, 'browser_crash');
