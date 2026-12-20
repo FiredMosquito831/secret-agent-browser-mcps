@@ -5,6 +5,7 @@
 import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { runAutoUpdate } from './auto-update.mjs';
 import { SabmError } from './envelope.mjs';
 
 const FALLBACK_MODULES = ['./vendor/lib/settings-precedence.mjs', '../vendor/lib/settings-precedence.mjs'];
@@ -158,6 +159,14 @@ export async function composeEnvironment({
 export async function runShim(argv = process.argv.slice(2), io = {}) {
   const options = parseShimArgs(argv);
   const dataRoot = process.env.STEALTH_DATA_DIR ?? resolve(io.dataRoot ?? process.cwd());
+  // Auto-update runs on every fresh connection before the broker is chosen.
+  // It is bounded, throttled per root and fail-open: it never throws here and
+  // never touches a broker that is already running.
+  await runAutoUpdate({
+    dataRoot,
+    env: process.env,
+    log: (line) => process.stderr.write(`${line}\n`),
+  });
   const composed = await composeEnvironment({
     dataRoot,
     harness: options.harness,

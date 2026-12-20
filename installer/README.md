@@ -161,6 +161,48 @@ updates, open `/plugin` → **Marketplaces**, select `cloakbrowser-mcp`, and tur
 Reload the plugins or start a new session to use the refreshed version. Do not copy a dedicated
 single-engine plugin over a shared universal installer bundle to align versions.
 
+## Automatic runtime updates
+
+Installer 1.2.0 adds bounded, opt-out automatic runtime updates to the shim. On every fresh shim
+connection, before the broker is selected, the shim asks the npm registry for the latest stable
+release of `secret-agent-browser-mcps`. It makes that request at most once every 24 hours per data
+root (the result and timestamp are stored in `<data-root>/update-check.json`) and uses one
+cross-process lock (`<data-root>/update.lock`) so concurrent shim starts never race. A running
+broker is never hot-swapped: the shim switches `<data-root>/current.json` with one atomic rename,
+so the current connection and every later connection on that root use the new runtime, while
+brokers already running keep the generation they started with. All entries on the same shim data
+root (Antigravity, Codex after its shim migration, and OpenCode on supported platforms) follow the
+same selection; roots are independent.
+
+When a newer stable release exists, the shim downloads its published tarball and, before extracting
+anything, verifies the registry's `dist.integrity` (sha512). It extracts only regular files under
+`package/` (absolute paths, `..`, links and symlinks are rejected), checks `package/name@version`,
+verifies every engine file against `dist/bundle.json`'s sha256 and that the bundled runtime is
+newer than or equal to the selected one (an older runtime is never installed; a newer package at
+the same runtime is a shim/tooling release and refreshes `bin/` and `current.json`'s `cliVersion`),
+stages `engine/<version>/`, the shim files and `vendor/` under the data root, and records the
+previous pointer under `<data-root>/backups/`. It never runs npm or any
+lifecycle script and never modifies harness configuration, settings documents, profiles or Claude
+Code plugin data. Any failure, offline state, timeout or invalid payload leaves `current.json`
+unchanged and the known-good runtime starts; engine generations are retained (the automatic path
+does not prune them), and `sabm update` refuses to replace a newer selected runtime with the CLI's
+older bundled one (an explicit `--from <tree>` remains a deliberate rollback).
+
+The registry request is bounded to 2.5 seconds and the tarball download (only when an update
+exists) is bounded to 10 seconds. Diagnostics are one concise stderr line per update event or
+failure. Disable automatic updates with `STEALTH_AUTO_UPDATE=0` (`false`, `off` and `no` also
+disable); unset or any other value keeps them enabled. `STEALTH_AUTO_UPDATE_REGISTRY` overrides the
+registry base URL (http or https, no credentials; default `https://registry.npmjs.org`) and exists
+for mirrors and tests.
+
+Exceptions: Claude Code's native plugin uses its marketplace auto-update above; an entry that pins a
+versioned broker file directly (such as the current direct-cache Codex entry) does not follow the
+shim and must be migrated explicitly. Roots materialised by installer 1.1.4 or earlier carry the old
+shim and do not auto-update until one `sabm update` (or install) from installer 1.2.0 replaces the
+shim files; that update also applies when the runtime version is unchanged and only the recorded
+installer cliVersion is older. After that single update, auto-update maintains the root.
+`sabm list --json` reports the policy and last check state under `autoUpdate`.
+
 ## Interactive menu (`sabm`, `sabm tui`)
 
 A bare `sabm` with no arguments opens a full-screen menu when stdin and stdout are a terminal; the

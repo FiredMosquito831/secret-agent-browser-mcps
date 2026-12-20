@@ -36,6 +36,7 @@ test('npm pack ships dist, vendor and bin with no postinstall and stays under 3 
     'package.json',
     'src/cli.mjs',
     'dist/bin/run.mjs',
+    'dist/bin/auto-update.mjs',
     'dist/bin/vendor/lib/settings-precedence.mjs',
     'dist/bundle.json',
   ]) {

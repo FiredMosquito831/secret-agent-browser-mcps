@@ -18,7 +18,9 @@ import {
   writeSettingsValues,
 } from './settings-documents.mjs';
 import { SETTINGS_ENV_NAMES } from '../vendor/lib/settings-precedence.mjs';
+import { describeAutoUpdate } from './auto-update.mjs';
 import {
+  compareVersions,
   materialise,
   loadBundle,
   pruneEngines,
@@ -380,11 +382,17 @@ export async function installResult(options, context) {
   // entry is a no-op even before current.json exists (Phase 0 entries point at
   // the same stable shim). Since 2.28.0 the entry must also carry the requested
   // engine: an entry from an older installer, or one installed for another
-  // engine, is rewritten so STEALTH_ENGINE persists.
+  // engine, is rewritten so STEALTH_ENGINE persists. An older recorded
+  // installer cliVersion must be refreshed (the shim files come from it), but
+  // a root already at the same runtime with an equal or newer recorded
+  // cliVersion (for example after an automatic update) is left untouched:
+  // installing this CLI's older bundle must not silently downgrade it.
   const alreadyCurrent =
     state.status === 'present-ours' &&
     entryEnvironment(state.entry).STEALTH_ENGINE === engine &&
-    (!current || current.pluginVersion === schema.pluginVersion);
+    (!current ||
+      (current.pluginVersion === schema.pluginVersion &&
+        compareVersions(current.cliVersion ?? '0.0.0', CLI_VERSION) >= 0));
   const changed = !alreadyCurrent;
   let bundle = null;
   if (!options.dryRun && !alreadyCurrent) {
@@ -620,13 +628,49 @@ export async function updateResult(options, context) {
   const root = resolveDataRoot(options, context);
   const bundle = await loadBundle(options, context);
   const installed = await readCurrent(root.path);
-  const newer = installed?.pluginVersion !== bundle.pluginVersion;
+  // A newer installer release can ship the same runtime with refreshed shim
+  // files and a new cliVersion (for example 1.2.0 on the 2.29.0 runtime): the
+  // selected runtime and the recorded cliVersion are both compared so a
+  // same-runtime root still receives the new shim and current.json cliVersion.
+  const pluginDiff = installed ? compareVersions(bundle.pluginVersion, installed.pluginVersion) : 1;
+  const cliDiff = installed ? compareVersions(bundle.cliVersion, installed.cliVersion ?? '0.0.0') : 1;
+  const explicitTree = bundle.bundled === false;
+  // An explicit --from tree keeps its deliberate install/rollback semantics
+  // (any recorded difference is applied); the bundled generation only ever
+  // moves forward.
+  const newer = explicitTree
+    ? !installed ||
+      installed.pluginVersion !== bundle.pluginVersion ||
+      installed.cliVersion !== bundle.cliVersion
+    : !installed || pluginDiff > 0 || (pluginDiff === 0 && cliDiff > 0);
+  // A shim entry may already run a newer runtime or a newer installer shim
+  // than this CLI bundles (for example after an automatic update). Never
+  // silently replace it with the CLI's older bundled generation: update the
+  // CLI instead. An explicit `--from <tree>` remains a deliberate rollback.
+  const downgrade = Boolean(
+    installed && !explicitTree && (pluginDiff < 0 || (pluginDiff === 0 && cliDiff < 0)),
+  );
   const keep = Number(options.keep ?? 2);
   if (!Number.isInteger(keep) || keep < 1) {
     throw Object.assign(new Error('--keep must be a positive integer.'), {
       code: 'usage',
       kind: 'invalid-keep',
       remedy: 'Use --keep 2.',
+    });
+  }
+  if (downgrade) {
+    return noWriteEnvelope('update', {
+      check: Boolean(options.check),
+      dryRun: true,
+      downgrade: true,
+      current: installed,
+      available: { cliVersion: CLI_VERSION, pluginVersion: bundle.pluginVersion },
+      changed: false,
+      reason:
+        pluginDiff < 0
+          ? `installed runtime ${installed.pluginVersion} (installer ${installed.cliVersion ?? 'unknown'}) is newer than this CLI's bundled runtime ${bundle.pluginVersion} (installer ${bundle.cliVersion}); update the CLI instead`
+          : `installed installer ${installed.cliVersion ?? 'unknown'} is newer than this CLI's bundled installer ${bundle.cliVersion} for runtime ${bundle.pluginVersion}; update the CLI instead`,
+      dataRoot: root.path,
     });
   }
   if (options.check || options.dryRun || !newer) {
@@ -1013,6 +1057,7 @@ export async function listResult(options, context) {
         }
       : null,
     documents,
+    autoUpdate: await describeAutoUpdate(root.path, context.env),
   });
 }
 

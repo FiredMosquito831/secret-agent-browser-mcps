@@ -391,7 +391,16 @@ export async function ensureBinary(license, version) {
     const ci = await readFile('.github/workflows/ci.yml', 'utf8');
     const release = await readFile('.github/workflows/release.yml', 'utf8');
     const config = await readFile('vitest.config.ts', 'utf8');
-    const jobs = ['npm-audit', 'quality', 'e2e', 'functional', 'docs', 'docker', 'test-report'];
+    const jobs = [
+      'npm-audit',
+      'quality',
+      'e2e',
+      'functional',
+      'docs',
+      'docker',
+      'release-parity',
+      'test-report',
+    ];
     const start = ci.indexOf('  required-ci:');
     const stop = ci.indexOf('  test-report:', start);
     const required = ci.slice(start, stop);
