@@ -5,10 +5,74 @@ import { spawn, spawnSync } from 'node:child_process';
 import { shimArgs } from './paths.mjs';
 import { CLI_VERSION } from './engine.mjs';
 
-export const DEFAULT_START_TIMEOUT_MS = 45000;
-
 function check(name, status, message, details = {}) {
   return { name, status, message, details };
+}
+
+export const DEFAULT_START_TIMEOUT_MS = 45000;
+// The handshake era doctor --start speaks. `classic` is the unchanged
+// initialize-first handshake; `2026` is the discover-first probe (#71): a
+// server/discover request whose answer is awaited before initialize is sent.
+export const DOCTOR_ERAS = Object.freeze(['classic', '2026']);
+// The protocol version a 2026-era client advertises in the server/discover
+// probe's _meta (MCP 2026-07-28, server/discover).
+const DISCOVER_PROTOCOL_VERSION = '2026-07-28';
+
+function discoverParams() {
+  return {
+    _meta: {
+      'io.modelcontextprotocol/protocolVersion': DISCOVER_PROTOCOL_VERSION,
+      'io.modelcontextprotocol/clientInfo': { name: 'sabm-doctor', version: CLI_VERSION },
+      'io.modelcontextprotocol/clientCapabilities': {},
+    },
+  };
+}
+
+// A server/discover answer is a JSON-RPC error (the legacy answer: the
+// 2026-07-28 backward-compatibility rule treats any error other than
+// UnsupportedProtocolVersionError as "legacy server, fall back to initialize";
+// the broker answers -32602) or a DiscoverResult (a 2026-07-28 server naming
+// its supportedVersions). Anything else is malformed.
+function describeDiscoverAnswer(answer) {
+  if (answer && typeof answer.error === 'object' && answer.error !== null) {
+    return {
+      kind: 'error',
+      code: answer.error.code ?? null,
+      message: typeof answer.error.message === 'string' ? answer.error.message : '',
+    };
+  }
+  const result = answer?.result;
+  if (result && typeof result === 'object') {
+    return {
+      kind: 'result',
+      resultType: typeof result.resultType === 'string' ? result.resultType : null,
+      supportedVersions: Array.isArray(result.supportedVersions) ? result.supportedVersions.map(String) : [],
+    };
+  }
+  return { kind: 'malformed' };
+}
+
+function discoverCheck(discover) {
+  if (discover.kind === 'error') {
+    return check(
+      'start-discover',
+      'ok',
+      `server/discover answered with JSON-RPC error ${String(discover.code)}: ${discover.message} (legacy server; falling back to initialize).`,
+      { answer: discover.answer },
+    );
+  }
+  if (discover.kind === 'result') {
+    const versions = discover.supportedVersions.join(', ') || 'none listed';
+    return check(
+      'start-discover',
+      'ok',
+      `server/discover answered a DiscoverResult (resultType=${String(discover.resultType)}; supportedVersions=${versions}).`,
+      { answer: discover.answer },
+    );
+  }
+  return check('start-discover', 'error', 'server/discover answered neither a result nor an error.', {
+    answer: discover.answer,
+  });
 }
 
 export function capabilitiesCoherent(capabilities) {
@@ -84,6 +148,7 @@ export async function startCheck({
   entry,
   timeout = DEFAULT_START_TIMEOUT_MS,
   env = process.env,
+  era = 'classic',
 }) {
   const args = shimArgs(harness, entry, dataRoot).slice(1);
   const child = spawn(process.execPath, args, {
@@ -152,6 +217,15 @@ export async function startCheck({
     writeLine(`${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`);
   };
   const handshake = async () => {
+    let discover = null;
+    if (era === '2026') {
+      // Discover-first probe (#71): send server/discover and WAIT for its answer
+      // before initialize. A legacy server answers with an error (the broker:
+      // -32602) and the client falls back to initialize below; a server that
+      // buffers the probe forever makes this request time out.
+      const answer = await request('server/discover', discoverParams());
+      discover = { ...describeDiscoverAnswer(answer), answer };
+    }
     const init = await request('initialize', {
       protocolVersion: '2025-06-18',
       capabilities: {},
@@ -167,7 +241,7 @@ export async function startCheck({
     }
     const capabilities = await request('tools/call', { name: 'browser_capabilities', arguments: {} });
     if (capabilities.error) throw new Error(`browser_capabilities failed: ${capabilities.error.message}`);
-    return { init, listed, capabilities: contentPayload(capabilities) };
+    return { init, listed, capabilities: contentPayload(capabilities), discover };
   };
   let timer;
   try {
@@ -186,6 +260,7 @@ export async function startCheck({
     return {
       ok: tools.length > 0 && coherent,
       checks: [
+        ...(result.discover === null ? [] : [discoverCheck(result.discover)]),
         check(
           'start-initialize',
           'ok',

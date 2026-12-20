@@ -136,16 +136,19 @@ function createRuntime(root: string): string {
   return dataDir;
 }
 
-function startBroker(options: {
-  dataDir: string;
-  cwd: string;
-  roots?: RootsBehaviour;
-  rootsDelayMs?: number;
-  rootsList?: { uri: string; name?: string }[];
-  outputDir?: string;
-  stubLines?: string;
-  stubEnv?: string;
-}): BrokerSession {
+function startBroker(
+  options: {
+    dataDir: string;
+    cwd: string;
+    roots?: RootsBehaviour;
+    rootsDelayMs?: number;
+    rootsList?: { uri: string; name?: string }[];
+    outputDir?: string;
+    stubLines?: string;
+    stubEnv?: string;
+  },
+  log?: JsonRpcMessage[],
+): BrokerSession {
   const env: Record<string, string | undefined> = {
     ...process.env,
     STEALTH_ENGINE: 'cloak',
@@ -179,6 +182,7 @@ function startBroker(options: {
     } catch {
       return;
     }
+    if (log !== undefined) log.push(message);
     // A server->client request: the broker's roots probe. The fake client
     // answers (optionally late), refuses with -32601, or stays silent.
     if (typeof message.method === 'string' && message.id !== undefined) {
@@ -531,6 +535,89 @@ describe('artifact directory policy', () => {
       .map((line) => (JSON.parse(line) as { method?: string }).method);
     expect(methods).toEqual(['server/discover', 'initialize']);
     expect((await capabilities(session)).outputDir).toBe(path.join(project, '.playwright-mcp'));
+  });
+
+  it('answers a discover-first 2026-era client while the backend is deferred, then completes the session', async () => {
+    const root = tempRoot('output-discover-wait-');
+    const dataDir = createRuntime(root);
+    const cwd = path.join(root, 'cwd');
+    const project = path.join(root, 'project');
+    mkdirSync(cwd, { recursive: true });
+    mkdirSync(project, { recursive: true });
+    const stubEnvFile = path.join(root, 'stub-env.json');
+    const stubLines = path.join(root, 'stub-lines.log');
+    const messages: JsonRpcMessage[] = [];
+    const session = startBroker(
+      {
+        dataDir,
+        cwd,
+        roots: 'answer',
+        rootsList: [{ uri: pathToFileURL(project).href }],
+        stubEnv: stubEnvFile,
+        stubLines,
+      },
+      messages,
+    );
+
+    // #71: Antigravity sends server/discover and WAITS for the answer before it
+    // sends initialize. The broker must answer it while the artifact directory
+    // is still unresolved instead of buffering it until an initialize that
+    // cannot come.
+    const startedAt = Date.now();
+    const discover = await session.request(
+      'server/discover',
+      {
+        _meta: {
+          'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+          'io.modelcontextprotocol/clientInfo': { name: 'discover-first-test', version: '1' },
+          'io.modelcontextprotocol/clientCapabilities': {},
+        },
+      },
+      5000,
+    );
+    // budget: the broker's answer is synchronous on the line it receives, so 5000 ms is the request bound above; the old deadlock path could not meet it at all.
+    expect(Date.now() - startedAt).toBeLessThan(5000);
+    // The legacy-shaped JSON-RPC error the pinned engines return for discover
+    // (-32602, never -32022), which makes a dual-era client fall back to the
+    // classic initialize handshake.
+    expect(discover.error?.code).toBe(-32602);
+    expect(String(discover.error?.message)).toContain('server/discover');
+    // A probe alone starts nothing: the backend is still deferred.
+    expect(existsSync(stubEnvFile)).toBe(false);
+
+    // The client falls back to classic initialize (2025-11-25); the session completes.
+    const initialized = await session.request('initialize', {
+      protocolVersion: '2025-11-25',
+      capabilities: { roots: { listChanged: true } },
+      clientInfo: { name: 'discover-first-test', version: '1' },
+    });
+    expect(initialized.error).toBeUndefined();
+    const listed = await session.request('tools/list', {});
+    expect(listed.error).toBeUndefined();
+    expect(listed.result?.tools?.map((tool) => tool.name)).toContain('browser_navigate');
+
+    // The probe line was still replayed byte-for-byte, before initialize, and
+    // the engine started on the client's root as the unchanged back-to-back
+    // test above pins.
+    await waitForText(stubLines, 'tools/list', 8000);
+    const methods = readFileSync(stubLines, 'utf8')
+      .split('\n')
+      .filter((line) => line.trim() !== '')
+      .map((line) => (JSON.parse(line) as { method?: string }).method);
+    expect(methods.slice(0, 2)).toEqual(['server/discover', 'initialize']);
+    expect((await capabilities(session)).outputDir).toBe(path.join(project, '.playwright-mcp'));
+    expect(await waitForFile(stubEnvFile, 5000)).toBe(true);
+    expect(stubEnv(stubEnvFile).PLAYWRIGHT_MCP_OUTPUT_DIR).toBe(path.join(project, '.playwright-mcp'));
+
+    // The client got exactly one answer under the discover id (the broker's
+    // synthetic error); the backend's answer to the replayed probe is consumed.
+    // budget: 300 ms for the stub's answer to the replayed probe (which it sends before initialize) to be received and dropped.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const discoverAnswers = messages.filter(
+      (message) => message.id === discover.id && message.method === undefined,
+    );
+    expect(discoverAnswers).toHaveLength(1);
+    expect(discoverAnswers[0].error?.code).toBe(-32602);
   });
 
   it('starts the engine at process start and passes an explicit output_dir through unchanged', async () => {

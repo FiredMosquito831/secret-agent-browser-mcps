@@ -100,6 +100,10 @@ export async function main(argv = process.argv.slice(2), io) {
       .option('--start', 'spawn the installed entry and perform an MCP handshake')
       .option('--browser', 'reserved for a later phase (refused here)')
       .option('--timeout <ms>', 'budget for --start (default: 45000)')
+      .option(
+        '--era <era>',
+        'handshake era for --start: classic (default) or 2026 (server/discover probe first, answer awaited, then initialize)',
+      )
       .option('--harness <name>', 'limit to one harness (repeatable)', collect, [])
       .option('--scope <scope>', 'limit to user or project'),
   ).action(async (harness, options) => {

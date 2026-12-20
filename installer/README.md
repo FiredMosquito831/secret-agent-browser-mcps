@@ -28,11 +28,21 @@ node installer/src/cli.mjs doctor codex --start --json
 | `configure <harness>` | one broker document per command | `--set key=value`, `--unset key`, `--level global|harness|entry|project`, `--show`, `--values-stdin`, `--print-env` |
 | `enable|disable <harness>` | our entry span only | Codex `enabled = false`; Antigravity/OpenCode `"disabled": true` |
 | `list` | none | reports install state, engine verification and document states |
-| `doctor` | none | `--static` default; `--start` performs an MCP handshake with no browser |
+| `doctor` | none | `--static` default; `--start` performs an MCP handshake with no browser; `--era <era>` picks the handshake era for `--start` |
 
 Exit codes are `usage` 1, `refused` 2 and `verification_failed` 3. Every non-zero exit prints exactly
 one `sabm/1` line with `writes: []`. Success lists real writes as `{path, action, backup}`; no-ops and
 `--dry-run` use `writes: []`. Secrets are never echoed.
+
+`doctor --start` speaks the classic `initialize` handshake by default (`--era classic`). Its own
+options are `--static`, `--start`, `--browser` (refused), `--timeout <ms>` and `--era <era>`; `--name`
+is the shared program option. `--era 2026` is the discover-first probe for the #71 scenario: it sends
+`server/discover` (with the MCP 2026-07-28 `_meta` version) and waits for the answer before it sends
+`initialize`, the order a 2026-era client such as Antigravity uses. The answer must arrive within
+`--timeout`: a legacy server answers with a JSON-RPC error (the fixed broker: `-32602`) and the probe
+continues with `initialize`, reported as the `start-discover` check; a server that buffers the probe
+forever fails the run as `server/discover timed out`. `--era` without `--start`, or an unknown value,
+is a usage error. Without `--era` the checks and output are unchanged.
 
 ## Broker-owned settings
 
@@ -106,5 +116,5 @@ and verifies the version afterwards with `npm view`. A refused trusted publish p
 release green; check the workflow log and the registry, not just the badge. Re-run a tag with:
 
 ```sh
-gh workflow run npm-release.yml --repo FiredMosquito831/secret-agent-browser-mcps -f tag=sabm-v1.1.1
+gh workflow run npm-release.yml --repo FiredMosquito831/secret-agent-browser-mcps -f tag=sabm-v1.1.2
 ```
