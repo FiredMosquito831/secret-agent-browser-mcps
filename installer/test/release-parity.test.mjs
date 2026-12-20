@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { isRuntimePath } from '../scripts/check-release-parity.mjs';
 import { INSTALLER_ROOT } from './helpers.mjs';
@@ -290,7 +290,9 @@ test('an explicit --base works without CI environment and without origin/main', 
   assert.equal(viaEnv.status, 0, viaEnv.out + viaEnv.err);
   assert.match(viaEnv.out, /base from SABM_PARITY_BASE/);
   const notRepo = await mkdtemp(join(tmpdir(), 'sabm-parity-plain-'));
-  const skipped = runParity(notRepo);
-  assert.equal(skipped.status, 0);
+  // TMPDIR can live inside this repository checkout; stop git from walking up
+  // into an ancestor .git so the plain directory is really "not a checkout".
+  const skipped = runParity(notRepo, { env: { GIT_CEILING_DIRECTORIES: dirname(notRepo) } });
+  assert.equal(skipped.status, 0, skipped.out + skipped.err);
   assert.match(skipped.out, /skipped \(not a git checkout\)/);
 });
