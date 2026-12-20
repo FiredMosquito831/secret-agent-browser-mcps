@@ -74,7 +74,15 @@ export function effectiveSettings(schema, context) {
   return schema.settings.map((setting) => {
     let value = setting.default;
     let source = 'plugin.json';
+    // 2.28.0: an installed managed entry's env is the host environment at
+    // runtime, so it is reported first and named honestly; the CLI's own
+    // environment follows, then the plugin.json default.
     for (const name of setting.env) {
+      if (context.entryEnv && typeof context.entryEnv[name] === 'string' && context.entryEnv[name] !== '') {
+        value = context.entryEnv[name];
+        source = `entry environment (${name})`;
+        break;
+      }
       if (context.env[name] !== undefined) {
         value = context.env[name];
         source = `host environment (${name})`;

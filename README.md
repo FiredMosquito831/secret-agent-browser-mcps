@@ -25,7 +25,7 @@ Reserved for the installer CLI: a later release will generate each harness's con
 | Plugin | Engine | What it adds |
 |---|---|---|
 | `cloakbrowser` | selectable: `cloak` (default), `playwright`, `camoufox`, `camoufox-native`, `kameleo` | the 77-tool CloakBrowser surface, a manifest-driven broker, and every engine setting |
-| `camoufox` | fixed `camoufox` (stealth Firefox) | only the settings that engine honours; 27 tools at the portable profile, 70 at full; provisions its own Python runtime |
+| `camoufox` | fixed `camoufox` (stealth Firefox) | only the settings that engine honours; 70 tools at the full profile (the default), 27 at portable; provisions its own Python runtime |
 
 ## What this repository adds
 
@@ -33,7 +33,7 @@ Reserved for the installer CLI: a later release will generate each harness's con
 - **A stable tool surface.** Microsoft's Playwright MCP contract with `portable` and `full` profiles, seven tool-group switches and `disabled_tools`: 77 tools at `full` for the universal plugin, 70 for the Camoufox plugin, 27 at `portable` for both.
 - **Session-safe profiles.** Per-account, workspace, isolated, copy, copy-keep and session modes; lock preflights, one-seat CloakBrowser gating, copies that never lose data, lazy profile lifetime and a tool-list cache that keeps a cold start usable.
 - **No manual browser dependencies.** The first start provisions the pinned npm runtime, checksum-verified `uv`, a managed CPython and the engine venvs under plugin data. The CloakBrowser Chromium binary downloads to `~/.cloakbrowser` on first use.
-- **Camoufox corrections.** An always-on overlay restores the ten search engines the pinned build carries and adds Yahoo and Brave as policy-only engines (Google the default, UI editable); saved logins and full autofill (form history, addresses, credit cards) are opt-in, device identity can be pinned to a profile, and the heartbeat is configurable. The broker also recovers from a dead backend with one bounded restart.
+- **Camoufox corrections.** An always-on overlay restores the ten search engines the pinned build carries and adds Yahoo and Brave as policy-only engines (Google the default, UI editable); saved logins and full autofill (form history, addresses, credit cards) are on by default (`password_manager` can be turned off), device identity can be pinned to a profile, and the heartbeat is configurable. The broker also recovers from a dead backend with one bounded restart.
 - **Weekly upstream sync** with pin guards and a handled-conflict flow, documented in [scripts/upstream-sync/README.md](scripts/upstream-sync/README.md).
 
 ## Where the browsers come from
@@ -93,7 +93,7 @@ The documentation in [`docs/`](docs/) documents the upstream bridge this collect
 
 See [Version Compatibility](docs/version-compatibility.md) for the maintained compatibility table.
 
-Both plugins are at version **2.27.2** and move in lockstep. The pins are unchanged: bridge `cloakbrowser-mcp@1.15.1` on Patchright `1.64.1` with engine wrapper `cloakbrowser@0.6.3`; Camoufox wrapper `camoufox-playwright-mcp==0.1.5` with `fastmcp==3.4.7` and `mcp==1.29.0`; managed `uv` `0.13.5`, CPython `3.13.17`, browser build `v156.0.1-beta.39`; native PyPI wrapper `mcp-camoufox==0.4.5`.
+Both plugins are at version **2.28.0** and move in lockstep. The pins are unchanged: bridge `cloakbrowser-mcp@1.15.1` on Patchright `1.64.1` with engine wrapper `cloakbrowser@0.6.3`; Camoufox wrapper `camoufox-playwright-mcp==0.1.5` with `fastmcp==3.4.7` and `mcp==1.29.0`; managed `uv` `0.13.5`, CPython `3.13.17`, browser build `v156.0.1-beta.39`; native PyPI wrapper `mcp-camoufox==0.4.5`.
 
 ## Credits and licence
 

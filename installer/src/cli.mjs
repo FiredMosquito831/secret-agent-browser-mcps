@@ -17,6 +17,7 @@ import {
   disableResult,
   listResult,
 } from './commands.mjs';
+import { initialState, isInteractive, loadManifestEntries, runTui } from './tui.mjs';
 
 export const VERSION_TEXT = `secret-agent-browser-mcps ${CLI_VERSION} (Phase 1 writers; plugin tree bundled)`;
 
@@ -72,6 +73,13 @@ export async function main(argv = process.argv.slice(2), io) {
   addCommon(program);
   program.action(() => {});
 
+  // 2.28.0: a bare `sabm` opens the interactive menu when it has a terminal;
+  // without one it prints the help and exits 0 (like --help).
+  if (argv.length === 0 && !isInteractive(output.stdout, output.stdin)) {
+    program.outputHelp();
+    return 0;
+  }
+
   const run = async (name, options, builder, printer) => {
     const opts = { ...program.opts(), ...options };
     commandName = name;
@@ -92,6 +100,24 @@ export async function main(argv = process.argv.slice(2), io) {
       .option('--data-size', 'measure the data root read-only'),
   ).action(async (options) => run('list', options, listResult, printResultFor('list')));
 
+  program
+    .command('tui')
+    .description('Interactive full-screen menu: harness, entry, install, configure, doctor, update.')
+    .action(async () => {
+      commandName = 'tui';
+      ranSubcommand = true;
+      if (!isInteractive(output.stdout, output.stdin)) {
+        output.stderr.write(
+          'sabm tui: stdin is not a TTY; refusing to start the interactive menu and printing help instead.\n',
+        );
+        program.outputHelp();
+        resultCode = 0;
+        return 0;
+      }
+      resultCode = await runTuiCommand(output, context);
+      return resultCode;
+    });
+
   addCommon(
     program
       .command('doctor [harness]')
@@ -105,7 +131,11 @@ export async function main(argv = process.argv.slice(2), io) {
         'handshake era for --start: classic (default) or 2026 (server/discover probe first, answer awaited, then initialize)',
       )
       .option('--harness <name>', 'limit to one harness (repeatable)', collect, [])
-      .option('--scope <scope>', 'limit to user or project'),
+      .option('--scope <scope>', 'limit to user or project')
+      .option(
+        '--name <entry>',
+        'entry name to check (default: resolved from manifest.json entries, else cloakbrowser)',
+      ),
   ).action(async (harness, options) => {
     if (harness) options.harness = [harness];
     if (options.browser) {
@@ -248,6 +278,10 @@ export async function main(argv = process.argv.slice(2), io) {
   }
 
   try {
+    if (argv.length === 0) {
+      // Interactive terminal: a bare `sabm` opens the menu.
+      return await runTuiCommand(output, context);
+    }
     await program.parseAsync(argv, { from: 'user' });
     const globalOptions = program.opts();
     if (!ranSubcommand && globalOptions.printConfig) {
@@ -281,6 +315,11 @@ export async function main(argv = process.argv.slice(2), io) {
 
 function printResultFor(name) {
   return (result, io) => printResult(name, result, io);
+}
+
+async function runTuiCommand(output, context) {
+  const state = initialState({ manifestEntries: await loadManifestEntries(context) });
+  return runTui({ context, io: { stdin: output.stdin, stdout: output.stdout }, state });
 }
 
 // Direct-execution detection must survive Windows short paths, drive-letter

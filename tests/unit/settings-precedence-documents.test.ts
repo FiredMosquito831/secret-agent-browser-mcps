@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-// 2.26.0: exact 16-key x 5-case x 3-level matrix, document safety and the
+// 2.26.0: exact 16-key x 5-case x 3-level matrix (17 keys since 2.28.0,
+// browser_engine document-capable), document safety and the
 // additive report. The vendored plugin module is the one the broker runs.
 
 type Json = Record<string, unknown>;
@@ -112,6 +113,7 @@ const SAFE: Record<string, unknown> = {
   engine_version: null,
   output_dir: null,
   tool_profile: 'minimal',
+  browser_engine: 'cloak',
 };
 
 const CASES: Record<string, { placeholder?: string; unknown: string; valid: string; expected: unknown }> = {
@@ -136,6 +138,7 @@ const CASES: Record<string, { placeholder?: string; unknown: string; valid: stri
   engine_version: { unknown: '${user_config.engine_version}', valid: '1.2.3', expected: '1.2.3' },
   output_dir: { unknown: '${user_config.output_dir}', valid: '/tmp/out', expected: '/tmp/out' },
   tool_profile: { unknown: 'missing-profile', valid: 'full', expected: 'full' },
+  browser_engine: { unknown: 'Not An Engine', valid: 'camoufox', expected: 'camoufox' },
 };
 
 const ENV_NAME: Record<string, string> = {
@@ -155,6 +158,7 @@ const ENV_NAME: Record<string, string> = {
   engine_version: 'CLOAKBROWSER_VERSION',
   output_dir: 'PLAYWRIGHT_MCP_OUTPUT_DIR',
   tool_profile: 'STEALTH_TOOL_PROFILE',
+  browser_engine: 'STEALTH_ENGINE',
 };
 
 const PROFILE_WRAPPERS = new Set([
@@ -187,7 +191,7 @@ function skipReason(key: string, raw: unknown): string {
   return String(raw).includes('${') ? 'unsubstituted placeholder' : 'not one of the documented choices';
 }
 
-describe('16 keys x 5 raw cases x 3 levels', () => {
+describe('17 keys x 5 raw cases x 3 levels', () => {
   const raws = {
     unset: undefined,
     empty: '',
@@ -240,7 +244,8 @@ describe('16 keys x 5 raw cases x 3 levels', () => {
             PROFILE_WRAPPERS.has(key) ||
               LAUNCHER_WRAPPERS.has(key) ||
               key === 'ping_timeout_ms' ||
-              key === 'password_manager',
+              key === 'password_manager' ||
+              key === 'browser_engine',
           ).toBe(true);
         });
       }
@@ -308,6 +313,41 @@ describe('ladder, settings_level and reporting', () => {
       source: 'default',
       value: 0,
       skipped: [{ level: 'env', value: 'abc', reason: 'invalid' }],
+    });
+  });
+
+  it('makes browser_engine document-capable: a document value reaches STEALTH_ENGINE unless the session env sets it', () => {
+    const dir = root();
+    document(dir, 'global', { browser_engine: 'camoufox' });
+    const fromDocument = resolve({ STEALTH_DATA_DIR: dir }, dir);
+    expect(fromDocument.report.browser_engine).toEqual({
+      level: 'global',
+      source: 'document',
+      value: 'camoufox',
+      skipped: [],
+    });
+    expect(fromDocument.env.STEALTH_ENGINE).toBe('camoufox');
+    // The host environment (session level) outranks the document.
+    const sessionWins = resolve({ STEALTH_DATA_DIR: dir, STEALTH_ENGINE: 'playwright' }, dir);
+    expect(sessionWins.report.browser_engine).toEqual({
+      level: 'session',
+      source: 'setting',
+      value: 'playwright',
+      skipped: [],
+    });
+    expect(sessionWins.env.STEALTH_ENGINE).toBe('playwright');
+    // A well-formed id that matches no manifest passes through so the engine
+    // loader reports it loudly; a malformed value is skipped with its reason.
+    const unknownId = resolve({ STEALTH_DATA_DIR: dir, STEALTH_ENGINE: 'made-up-engine' }, dir);
+    expect(unknownId.report.browser_engine.value).toBe('made-up-engine');
+    const malformed = resolve({ STEALTH_DATA_DIR: dir, STEALTH_ENGINE: 'Bad Engine!' }, dir);
+    // The malformed session value is skipped with its reason and the ladder
+    // continues to the global document value, which wins.
+    expect(malformed.report.browser_engine).toEqual({
+      level: 'global',
+      source: 'document',
+      value: 'camoufox',
+      skipped: [{ level: 'session', value: 'Bad Engine!', reason: 'not one of the documented choices' }],
     });
   });
 

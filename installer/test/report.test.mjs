@@ -46,9 +46,11 @@ test('install --dry-run plans a splice, detects current entries and refuses fore
   assert.match(body.next.join(' '), /doctor/);
 
   const shim = shimPath(tree.dataRoot);
+  // A golden entry as this installer writes it since 2.28.0: the managed env
+  // carries STEALTH_DATA_DIR, STEALTH_HARNESS and the persisted STEALTH_ENGINE.
   await writeFile(
     tree.target.path,
-    `[mcp_servers.cloakbrowser]\ncommand = "node"\nargs = [${JSON.stringify(shim)}, "--harness", "codex", "--entry", "cloakbrowser"]\n`,
+    `[mcp_servers.cloakbrowser]\ncommand = "node"\nargs = [${JSON.stringify(shim)}, "--harness", "codex", "--entry", "cloakbrowser"]\n\n[mcp_servers.cloakbrowser.env]\nSTEALTH_DATA_DIR = ${JSON.stringify(tree.dataRoot)}\nSTEALTH_HARNESS = "codex"\nSTEALTH_ENGINE = "cloak"\n`,
   );
   const current = await invoke(
     ['install', 'codex', '--dry-run', '--json', '--data-root', tree.dataRoot],

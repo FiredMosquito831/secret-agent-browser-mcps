@@ -156,7 +156,7 @@ export function globalPointerReport(pointer) {
 // reported rather than fatal.
 import { readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { resolveToolProfile } from '../engine-registry.mjs';
+import { DEFAULT_ENGINE, resolveToolProfile } from '../engine-registry.mjs';
 import {
   LAUNCHER_SETTING_ENV,
   resolveBooleanSetting,
@@ -198,6 +198,7 @@ export const DOCUMENT_SETTINGS_KEYS = Object.freeze([
   'engine_version',
   'output_dir',
   'tool_profile',
+  'browser_engine',
 ]);
 export const CREDENTIAL_SETTINGS_KEYS = Object.freeze(['proxy_server', 'licence_key']);
 export const EXCLUDED_DOCUMENT_KEYS = Object.freeze([
@@ -213,7 +214,6 @@ export const EXCLUDED_DOCUMENT_KEYS = Object.freeze([
   'tools_network',
   'tools_testing',
   'tools_config',
-  'browser_engine',
   'camoufox_profile',
   'camoufox_data_dir',
   'kameleo_profile_id',
@@ -239,10 +239,22 @@ export const SETTINGS_ENV_NAMES = Object.freeze({
   engine_version: 'CLOAKBROWSER_VERSION',
   output_dir: 'PLAYWRIGHT_MCP_OUTPUT_DIR',
   tool_profile: 'STEALTH_TOOL_PROFILE',
+  browser_engine: 'STEALTH_ENGINE',
 });
 
 const IDENTITY_MODE_DEFAULT = 'profile';
 const IDENTITY_MODES = Object.freeze(['profile', 'random']);
+// browser_engine (2.28.0) is document-capable: a settings document, or an entry
+// or project scope, may name the engine. The value has the shape of an engine
+// manifest id (the same rule the manifests and the sync script use). A
+// well-formed id that matches no manifest is passed through unchanged and
+// reported loudly by the engine loader ("Unknown engine ... Supported
+// engines: ..."), exactly like an unknown STEALTH_ENGINE in the host
+// environment; unset, empty, a placeholder and a malformed value take the
+// default engine (cloak). An entry's own environment outranks documents at the
+// session level, so a managed entry that pins STEALTH_ENGINE is never
+// overridden by a document.
+const ENGINE_ID_VALUE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
 const LEVEL_ORDER = Object.freeze(['env', 'session', 'harness', 'global']);
 
 // The broker's original identity-mode resolver, moved here verbatim so the
@@ -520,6 +532,20 @@ function validatorFor(key, { env, engine, profiles }) {
           problem: null,
         };
       };
+    case 'browser_engine':
+      return (raw) => {
+        const value = typeof raw === 'string' ? raw.trim() : '';
+        if (ENGINE_ID_VALUE.test(value)) {
+          return { value, usable: true, ignored: null, placeholder: null, problem: null };
+        }
+        return {
+          value: DEFAULT_ENGINE,
+          usable: false,
+          ignored: null,
+          placeholder: value.includes('${') ? value : null,
+          problem: null,
+        };
+      };
     default:
       throw new Error(`unknown document-settable key: ${key}`);
   }
@@ -561,10 +587,11 @@ function firstNote(settings) {
   return null;
 }
 
-// Resolve all 16 document-settable keys through their EXISTING validators. The
+// Resolve all 17 document-settable keys through their EXISTING validators. The
 // derived `env` is the only channel document-won values use to reach the
 // launcher; process.env itself is never mutated and the plugin path gets the
-// original object back, byte for byte.
+// original object back, byte for byte. browser_engine (2.28.0) is the one key
+// that reaches the broker itself: its derived variable is STEALTH_ENGINE.
 export function resolveLayeredSettings({
   env = {},
   documents = {},

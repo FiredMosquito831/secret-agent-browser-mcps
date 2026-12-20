@@ -19,6 +19,55 @@ export function sha256(bytes) {
   return createHash('sha256').update(bytes).digest('hex');
 }
 
+// 2.28.0 (#72): the engine a plugin tree pins in its own .mcp.json. The
+// universal tree maps STEALTH_ENGINE to ${user_config.browser_engine} (no pin);
+// the camoufox tree pins the literal "camoufox". Only a literal value counts as
+// a pin; placeholders and empty values are not pins.
+function literalEnginePin(env) {
+  if (!env || typeof env !== 'object') return null;
+  for (const name of ['STEALTH_ENGINE', 'PLAYWRIGHT_MCP_BROWSER_ENGINE']) {
+    const raw = env[name];
+    if (typeof raw !== 'string') continue;
+    const value = raw.trim();
+    if (value !== '' && !value.includes('${')) return value;
+  }
+  return null;
+}
+
+async function readTreeJson(treeDir, relative) {
+  try {
+    return JSON.parse(await readFile(join(treeDir, relative), 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function treeFirstServer(mcp) {
+  if (!mcp || typeof mcp !== 'object') return {};
+  return mcp.cloakbrowser ?? Object.values(mcp)[0] ?? {};
+}
+
+// The literal engine a tree pins (null when the tree leaves the choice to the
+// plugin default, as the universal tree does).
+export async function treeEnginePin(treeDir) {
+  const mcp = await readTreeJson(treeDir, '.mcp.json');
+  return literalEnginePin(treeFirstServer(mcp)?.env);
+}
+
+// The engine id an installed (or --from) tree represents: its literal pin when
+// it has one, otherwise the plugin.json browser_engine default (the value the
+// tree's ${user_config.browser_engine} substitution would take).
+export async function treeEngineId(treeDir) {
+  const pin = await treeEnginePin(treeDir);
+  if (pin !== null) return pin;
+  const manifest = await readTreeJson(treeDir, join('.claude-plugin', 'plugin.json'));
+  const fallback = manifest?.userConfig?.browser_engine?.default;
+  if (typeof fallback === 'string' && fallback.trim() !== '' && !fallback.includes('${')) {
+    return fallback.trim();
+  }
+  return null;
+}
+
 export async function loadBundle(options = {}, context = {}) {
   const from = options.from ? resolve(context.cwd ?? process.cwd(), options.from) : null;
   if (from) {

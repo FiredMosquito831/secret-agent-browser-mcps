@@ -457,55 +457,59 @@ function createFixtureOverlay(
 describe('password_manager in the shipped manifests', () => {
   const plugins = ['cloakbrowser', 'camoufox'] as const;
 
-  it.each(plugins)('declares a boolean, off by default, with the overlay and security text (%s)', (name) => {
-    const plugin = JSON.parse(
-      readFileSync(path.join(repoRoot, 'plugins', name, '.claude-plugin', 'plugin.json'), 'utf8'),
-    ) as {
-      version: string;
-      userConfig: Record<string, { type?: string; default?: unknown; description?: string }>;
-    };
-    expect(plugin.version).toBe('2.27.2');
-    const setting = plugin.userConfig.password_manager;
-    expect(setting, `${name} declares password_manager`).toBeDefined();
-    expect(setting.type).toBe('boolean');
-    expect(setting.default).toBe(false);
-    expect(Object.hasOwn(setting, 'options')).toBe(false);
-    const description = setting.description ?? '';
-    for (const phrase of [
-      'Off by default',
-      'logins.db',
-      'key4.db',
-      'prompt-injected',
-      'browser_snapshot',
-      'plain HTTP stays off',
-      'Address/credit-card autofill and form',
-      'history are enabled too',
-      'formautofill kept',
-      'Yahoo! JAPAN',
-      'Yahoo',
-      'Brave',
-      'Ecosia',
-      'Qwant',
-      'Startpage',
-      'copy-keep',
-      'profile-copy.mjs',
-      'PasswordManagerEnabled',
-      'OfferToSaveLogins',
-      'plugin-owned overlay',
-      'hardlinks',
-      'junctions',
-      'blocked-by-overlay',
-      'blocked-by-existing-overlay',
-      'search engines',
-      'Google as the default',
-      'turning it off removes only those',
-      ...(name === 'cloakbrowser' ? ['native-unavailable'] : []),
-      'never reads, logs or transmits',
-      '2FA',
-    ]) {
-      expect(description, `${name} help text names ${phrase}`).toContain(phrase);
-    }
-  });
+  it.each(plugins)(
+    'declares a boolean, on by default since 2.28.0, with the overlay and security text (%s)',
+    (name) => {
+      const plugin = JSON.parse(
+        readFileSync(path.join(repoRoot, 'plugins', name, '.claude-plugin', 'plugin.json'), 'utf8'),
+      ) as {
+        version: string;
+        userConfig: Record<string, { type?: string; default?: unknown; description?: string }>;
+      };
+      expect(plugin.version).toBe('2.28.0');
+      const setting = plugin.userConfig.password_manager;
+      expect(setting, `${name} declares password_manager`).toBeDefined();
+      expect(setting.type).toBe('boolean');
+      expect(setting.default).toBe(true);
+      expect(Object.hasOwn(setting, 'options')).toBe(false);
+      const description = setting.description ?? '';
+      for (const phrase of [
+        'On by default',
+        'Default: true',
+        'logins.db',
+        'key4.db',
+        'prompt-injected',
+        'browser_snapshot',
+        'plain HTTP stays off',
+        'Address/credit-card autofill and form',
+        'history are enabled too',
+        'formautofill kept',
+        'Yahoo! JAPAN',
+        'Yahoo',
+        'Brave',
+        'Ecosia',
+        'Qwant',
+        'Startpage',
+        'copy-keep',
+        'profile-copy.mjs',
+        'PasswordManagerEnabled',
+        'OfferToSaveLogins',
+        'plugin-owned overlay',
+        'hardlinks',
+        'junctions',
+        'blocked-by-overlay',
+        'blocked-by-existing-overlay',
+        'search engines',
+        'Google as the default',
+        'turning it off removes only those',
+        ...(name === 'cloakbrowser' ? ['native-unavailable'] : []),
+        'never reads, logs or transmits',
+        '2FA',
+      ]) {
+        expect(description, `${name} help text names ${phrase}`).toContain(phrase);
+      }
+    },
+  );
 
   it.each(plugins)('maps the setting to exactly one environment reference (%s)', (name) => {
     const mcp = JSON.parse(readFileSync(path.join(repoRoot, 'plugins', name, '.mcp.json'), 'utf8')) as Record<
@@ -545,7 +549,7 @@ describe('password_manager in the shipped manifests', () => {
       expect(readme).toContain('search.json.mozlz4');
     }
     expect(readFileSync(path.join(universalDir, 'README.md'), 'utf8')).toContain('native-unavailable');
-    expect(readFileSync(path.join(camoufoxDir, 'README.md'), 'utf8')).toContain('**2.27.2**');
+    expect(readFileSync(path.join(camoufoxDir, 'README.md'), 'utf8')).toContain('**2.28.0**');
   });
 });
 

@@ -17,13 +17,16 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 // Camoufox server-heartbeat timeout (2.14.1). The wrapper pings its client every
-// 3 s and closes the browser when an answer is more than 5 s late; the plugin now
-// disables that heartbeat by default (`ping_timeout_ms` 0) because one late
-// answer lost the browser, while an explicit `PLAYWRIGHT_MCP_PING_TIMEOUT_MS`
-// still wins as the operator escape hatch. This suite pins:
-//   - the setting in both manifests (number, default 0, honest help) and its
-//     environment mapping;
-//   - the shared helper's precedence and validation;
+// 3 s and closes the browser when an answer is more than 5 s late; the code's
+// safe branch disables that heartbeat (`ping_timeout_ms` 0) when the value is
+// unset, empty, a placeholder or invalid, while an explicit
+// `PLAYWRIGHT_MCP_PING_TIMEOUT_MS` still wins as the operator escape hatch.
+// Since 2.28.0 the shipped manifest default is 99999999 (a high deadline: the
+// heartbeat stays on and an idle or slow session is never dropped; Q33). This
+// suite pins:
+//   - the setting in both manifests (number, default 99999999, honest help) and
+//     its environment mapping;
+//   - the shared helper's precedence and validation (its default stays 0);
 //   - the camoufox launcher's child environment: 0 by default, a positive
 //     setting, the explicit value, one stderr line for an unusable value;
 //   - that every other launcher neither adds nor rewrites the variable;
@@ -285,7 +288,7 @@ function pingReport(payloadValue: Record<string, unknown>): Record<string, unkno
 describe('ping_timeout_ms in the shipped manifests', () => {
   const manifests = ['cloakbrowser', 'camoufox'] as const;
 
-  it('declares a numeric deadline with 0 as the default and honest help', () => {
+  it('declares a numeric deadline with 99999999 as the shipped default and honest help', () => {
     for (const name of manifests) {
       const plugin = JSON.parse(
         readFileSync(path.join(repoRoot, 'plugins', name, '.claude-plugin', 'plugin.json'), 'utf8'),
@@ -298,13 +301,15 @@ describe('ping_timeout_ms in the shipped manifests', () => {
       const setting = plugin.userConfig.ping_timeout_ms;
       expect(setting, `${name} declares ping_timeout_ms`).toBeDefined();
       expect(setting.type).toBe('number');
-      expect(setting.default).toBe(0);
+      expect(setting.default).toBe(99999999);
       expect(Object.hasOwn(setting, 'options')).toBe(false);
       const description = setting.description ?? '';
       expect(description).toContain('camoufox');
       expect(description).toContain('3 s');
       expect(description).toContain('5 s');
       expect(description).toContain('0');
+      expect(description).toContain('99999999');
+      expect(description).toContain('Default: 99999999');
       expect(description).toContain('positive value re-enables');
       expect(description).toContain('PLAYWRIGHT_MCP_PING_TIMEOUT_MS');
       expect(description.toLowerCase()).toContain('non-negative integer');

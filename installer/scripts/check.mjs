@@ -83,6 +83,7 @@ const READ_ONLY = new Set([
   'schema.mjs',
   'schema-validation.mjs',
   'settings-documents.mjs',
+  'tui.mjs',
 ]);
 const forbidden = [
   /node:child_process/,
