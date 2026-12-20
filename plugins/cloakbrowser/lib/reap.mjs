@@ -38,7 +38,7 @@ export function jobGuardDisabled(env = process.env) {
 
 // The launcher lets the wrapper close its browser cleanly after stdin EOF or an
 // idle exit; only then is the tree killed.
-export const LAUNCHER_SHUTDOWN_GRACE_MS = 10000;
+export const LAUNCHER_SHUTDOWN_GRACE_MS = 20000;
 
 // Resolve STEALTH_BACKEND_IDLE_MS. Unset or empty keeps the documented default;
 // a non-negative integer (0 = disabled) is used; any other value takes the safe
@@ -745,13 +745,105 @@ export function createJobGuard(options = {}) {
 // --- L3/L5: the Camoufox launcher's supervision of its child -----------------
 //
 // Windows only (the caller keeps POSIX as it was). The launcher relays its own
-// stdin into the child so it can watch the client's traffic without stealing a
-// byte from the wrapper, ends the child's stdin on a broker EOF, and exits after
-// `idleMs` without client activity; after `graceMs` the child's tree is killed.
+// stdin into the child AND the child's stdout back to its own stdout, so it sees
+// both directions of the protocol without stealing a byte from the wrapper. It
+// ends the child's stdin on a broker EOF, and exits after `idleMs` without
+// client activity; after `graceMs` the child's tree is killed.
+//
+// Idle means: no client request or notification for idleMs AND no client
+// request still waiting for its answer. The client's answers to the wrapper's
+// 3 s heartbeat pings are JSON-RPC responses, not activity; client pings are
+// not activity either. A tools/call in flight suspends the idle clock until
+// the backend answers it, so a long browser action is never cut at the
+// threshold.
+//
+// What one relayed line means. `direction` 'client' is a line the client sent
+// (relayed to the backend); 'server' is a line the backend wrote to stdout
+// (relayed to the client):
+//   - 'activity': a client notification, or a line that is not a known shape
+//     (never taken as evidence of idleness);
+//   - { kind: 'request', id }: a client request; the backend owes a response;
+//   - { kind: 'response', id }: the backend's answer to a client request;
+//   - null: nothing for the idle clock (heartbeat ping requests and their
+//     answers, server notifications, blank lines).
+export function classifyTrafficLine(line, direction) {
+  const text = typeof line === 'string' ? line.trim() : '';
+  if (text === '') {
+    return null;
+  }
+  let message;
+  try {
+    message = JSON.parse(text);
+  } catch {
+    return direction === 'client' ? 'activity' : null;
+  }
+  if (message === null || typeof message !== 'object' || Array.isArray(message)) {
+    return direction === 'client' ? 'activity' : null;
+  }
+  const id = message.id;
+  const hasId = id !== undefined && id !== null;
+  if (typeof message.method === 'string') {
+    if (hasId) {
+      if (direction !== 'client') {
+        return null;
+      }
+      return message.method === 'ping' ? null : { kind: 'request', id: String(id) };
+    }
+    return direction === 'client' ? 'activity' : null;
+  }
+  if (hasId) {
+    // A response. From the client it answers a server request (the wrapper's
+    // heartbeat ping); from the server it answers a client request.
+    return direction === 'server' ? { kind: 'response', id: String(id) } : null;
+  }
+  return direction === 'client' ? 'activity' : null;
+}
+
+// Split a relayed byte stream into lines without modifying it, and report one
+// event per line through `onEvent`. Bounded: a single line longer than
+// `maxBuffered` bytes counts as one client activity event and leaves the
+// scanner's buffer; the bytes themselves were already relayed untouched.
+export function createTrafficScanner(direction, onEvent, maxBuffered = 1 << 20) {
+  const decoder = new StringDecoder('utf8');
+  let tail = '';
+  const handle = (line) => {
+    const event = classifyTrafficLine(line, direction);
+    if (event !== null) {
+      onEvent(event);
+    }
+  };
+  return {
+    push(chunk) {
+      tail += decoder.write(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+      let newline = tail.indexOf('\n');
+      while (newline !== -1) {
+        const line = tail.slice(0, newline);
+        tail = tail.slice(newline + 1);
+        handle(line);
+        newline = tail.indexOf('\n');
+      }
+      if (tail.length > maxBuffered) {
+        tail = '';
+        if (direction === 'client') {
+          onEvent('activity');
+        }
+      }
+    },
+    flush() {
+      tail += decoder.end();
+      if (tail !== '') {
+        handle(tail);
+        tail = '';
+      }
+    },
+  };
+}
+
 export function superviseWindowsChild(options) {
   const {
     child,
     input = process.stdin,
+    output = process.stdout,
     idleMs = BACKEND_IDLE_DEFAULT_MS,
     graceMs = LAUNCHER_SHUTDOWN_GRACE_MS,
     log = () => {},
@@ -761,6 +853,8 @@ export function superviseWindowsChild(options) {
   let shuttingDown = false;
   let idleTimer = null;
   let graceTimer = null;
+  // Client request ids whose answer has not crossed stdout yet.
+  const inFlight = new Set();
   function shutdown(reason, exitCode = 0) {
     if (shuttingDown) {
       return;
@@ -783,29 +877,51 @@ export function superviseWindowsChild(options) {
     }, graceMs);
     graceTimer.unref?.();
   }
+  // (Re)start the idle clock, unless the reaper is off, a shutdown runs or a
+  // client request is still waiting for its answer.
   function armIdle() {
-    if (idleMs <= 0 || shuttingDown) {
-      return;
-    }
     if (idleTimer !== null) {
       clearTimeout(idleTimer);
+      idleTimer = null;
+    }
+    if (idleMs <= 0 || shuttingDown || inFlight.size > 0) {
+      return;
     }
     idleTimer = setTimeout(() => {
       idleTimer = null;
+      if (inFlight.size > 0 || shuttingDown) {
+        return;
+      }
       shutdown(`no client activity for ${idleMs} ms (${BACKEND_IDLE_ENV}); idle reaper`);
     }, idleMs);
     idleTimer.unref?.();
   }
-  const scanner =
+  const clientScanner =
     idleMs > 0
-      ? createLineActivityScanner(() => {
+      ? createTrafficScanner('client', (event) => {
+          if (event === 'activity') {
+            armIdle();
+            return;
+          }
+          inFlight.add(event.id);
           armIdle();
+        })
+      : null;
+  const serverScanner =
+    idleMs > 0
+      ? createTrafficScanner('server', (event) => {
+          if (event !== 'activity' && event.kind === 'response') {
+            inFlight.delete(event.id);
+            if (inFlight.size === 0) {
+              armIdle();
+            }
+          }
         })
       : null;
   input.on('data', (chunk) => {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
-    if (scanner !== null) {
-      scanner.push(buffer);
+    if (clientScanner !== null) {
+      clientScanner.push(buffer);
     }
     if (shuttingDown) {
       return;
@@ -829,8 +945,8 @@ export function superviseWindowsChild(options) {
     }
   });
   input.on('end', () => {
-    if (scanner !== null) {
-      scanner.flush();
+    if (clientScanner !== null) {
+      clientScanner.flush();
     }
     shutdown('the broker closed this launcher stdin');
   });
@@ -841,6 +957,32 @@ export function superviseWindowsChild(options) {
     log(`launcher stdin error: ${error?.message ?? String(error)}`);
     shutdown('this launcher stdin failed');
   });
+  if (child.stdout !== null && child.stdout !== undefined) {
+    child.stdout.on('data', (chunk) => {
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+      if (serverScanner !== null) {
+        serverScanner.push(buffer);
+      }
+      try {
+        if (!output.write(buffer)) {
+          child.stdout.pause();
+        }
+      } catch (error) {
+        log(`failed to forward backend output: ${error?.message ?? String(error)}`);
+      }
+    });
+    output.on?.('drain', () => {
+      child.stdout.resume();
+    });
+    child.stdout.on('end', () => {
+      if (serverScanner !== null) {
+        serverScanner.flush();
+      }
+    });
+    child.stdout.on('error', (error) => {
+      log(`backend stdout error: ${error?.message ?? String(error)}`);
+    });
+  }
   armIdle();
   return {
     shutdown,
