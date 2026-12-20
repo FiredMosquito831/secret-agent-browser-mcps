@@ -51,6 +51,19 @@ without `--start`, or an unknown value, is a usage error. Against a `--from`-ins
 `engine-tree` check stays `skip` (there are no `bundle.json` hashes to verify it against) and names
 the reason and the installed tree's engine id. Without `--era` the checks and output are unchanged.
 
+## Updating an existing shim entry
+
+Installing a newer CLI does not change the engine selected by an existing shim. Installer 1.1.4
+bundles runtime 2.29.0. Use `sabm update --check --data-root <entry-data-root>` to compare the
+selected runtime with the bundle before updating. Update the same data root, then reconnect the
+harness. All shim entries on that root read the same `current.json` on startup, regardless of
+harness. Check other roots separately. `update` does not rewrite harness configuration or profiles;
+it can prune old engine generations, so retain any versions still needed for rollback or open sessions.
+
+Claude Code’s native plugin uses its own marketplace update path. An entry that points directly to
+a versioned broker file also does not follow the shim pointer. Do not copy a dedicated single-engine
+plugin over a shared universal installer bundle to align versions.
+
 ## Interactive menu (`sabm`, `sabm tui`)
 
 A bare `sabm` with no arguments opens a full-screen menu when stdin and stdout are a terminal; the
