@@ -27,6 +27,8 @@ import {
   verifyEngineTree,
   shimFilesPresent,
   writeManifest,
+  treeEnginePin,
+  treeEngineId,
   CLI_VERSION,
 } from './engine.mjs';
 import {
@@ -71,13 +73,79 @@ function harnessList(value) {
   return Array.isArray(value) ? value : [value];
 }
 
+// The env object of one parsed harness entry: TOML/JSON entries carry `env`,
+// OpenCode entries carry `environment`. Only string values are returned.
+export function entryEnvironment(entry) {
+  if (!entry || typeof entry !== 'object') return {};
+  const raw = entry.env ?? entry.environment;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const values = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (typeof value === 'string') values[key] = value;
+  }
+  return values;
+}
+
+// Names recorded in manifest.json `entries` (keys are harness:scope:name; a name
+// may itself contain colons, so only the first two segments split).
+export function manifestEntryNames(manifest, harness, scope = undefined) {
+  const entries = Array.isArray(manifest?.entries) ? manifest.entries : [];
+  const names = [];
+  for (const key of entries) {
+    if (typeof key !== 'string') continue;
+    const [entryHarness, entryScope, ...rest] = key.split(':');
+    const name = rest.join(':');
+    if (entryHarness !== harness || name === '') continue;
+    if (scope !== undefined && entryScope !== scope) continue;
+    if (!names.includes(name)) names.push(name);
+  }
+  return names;
+}
+
+// Q11 (#72): doctor resolves the entry name from manifest.json `entries` for
+// its harness and scope; --name stays an explicit override, and a tree with no
+// manifest record keeps the historical `cloakbrowser` default.
+function doctorEntryNames(manifest, harness, scope, explicitName) {
+  if (explicitName !== undefined && explicitName !== null && explicitName !== '') {
+    return [{ name: explicitName, source: 'name option' }];
+  }
+  const recorded = manifestEntryNames(manifest, harness, scope);
+  if (recorded.length > 0) return recorded.map((name) => ({ name, source: 'manifest.json' }));
+  return [{ name: 'cloakbrowser', source: 'default' }];
+}
+
+function unknownEngine(engine) {
+  return Object.assign(new Error(`Unknown engine "${engine}".`), {
+    code: 'usage',
+    kind: 'unknown-engine',
+    remedy: `Use one of: ${ENGINE_IDS.join(', ')}.`,
+  });
+}
+
+function engineMismatch(message, remedy) {
+  return new SabmError('refused', 'engine-mismatch', message, remedy);
+}
+
 function entryValue(
   target,
-  { name, dataRoot, harness, eol = '\n', indent = '  ', node = 'node', disabled = false, enabled = false },
+  {
+    name,
+    dataRoot,
+    harness,
+    engine = 'cloak',
+    eol = '\n',
+    indent = '  ',
+    node = 'node',
+    disabled = false,
+    enabled = false,
+  },
 ) {
   const shim = shimPath(dataRoot);
   const q = (value) => JSON.stringify(String(value));
-  const env = { STEALTH_DATA_DIR: dataRoot, STEALTH_HARNESS: harness };
+  // 2.28.0 (#72): the engine choice is persisted in the managed entry env, in
+  // the same place as STEALTH_DATA_DIR. The shim gives the entry env (host
+  // environment) precedence over settings documents.
+  const env = { STEALTH_DATA_DIR: dataRoot, STEALTH_HARNESS: harness, STEALTH_ENGINE: engine };
   if (target.format === 'toml') {
     const tableName = /^[A-Za-z0-9_-]+$/.test(name) ? name : q(name);
     const lines = [
@@ -225,13 +293,8 @@ function noWriteEnvelope(command, extra) {
 
 export async function installResult(options, context) {
   const harness = getHarness(options.harness);
-  const engine = options.engine ?? 'cloak';
-  if (!ENGINE_IDS.includes(engine)) {
-    throw Object.assign(new Error(`Unknown engine "${engine}".`), {
-      code: 'usage',
-      kind: 'unknown-engine',
-      remedy: `Use one of: ${ENGINE_IDS.join(', ')}.`,
-    });
+  if (options.engine !== undefined && !ENGINE_IDS.includes(options.engine)) {
+    throw unknownEngine(options.engine);
   }
   const scope = options.scope ?? 'user';
   const name = options.name ?? 'cloakbrowser';
@@ -246,6 +309,37 @@ export async function installResult(options, context) {
   assertWritableHarness(harness.id, 'install');
   const schema = await loadSchema(options, context);
   const settings = validateAll(schema, (options.config ?? []).map(parseKeyValue));
+  // #72 (2.28.0): the engine is persisted as STEALTH_ENGINE in the managed entry
+  // env. --engine, --config browser_engine=... and a --from tree whose .mcp.json
+  // pins an engine must all name the same engine; a disagreement is refused
+  // loudly with both values named. Without --engine the config value or the
+  // tree's own pin decides, so a pinned tree keeps selecting its engine.
+  const fromDir = options.from ? resolve(context.cwd, options.from) : null;
+  const pinnedFrom = fromDir === null ? null : await treeEnginePin(fromDir);
+  const configEngine = settings.find((item) => item.key === 'browser_engine')?.value ?? null;
+  const requested = options.engine;
+  if (requested !== undefined && configEngine !== null && requested !== configEngine) {
+    throw engineMismatch(
+      `--engine "${requested}" disagrees with --config browser_engine=${configEngine}; name one engine only.`,
+      'Pass one engine, or make --engine and --config browser_engine agree.',
+    );
+  }
+  if (requested !== undefined && pinnedFrom !== null && requested !== pinnedFrom) {
+    throw engineMismatch(
+      `--engine "${requested}" disagrees with the --from tree ${fromDir}, which pins the "${pinnedFrom}" engine.`,
+      `Pass --engine ${pinnedFrom}, or use a --from tree that does not pin another engine.`,
+    );
+  }
+  if (configEngine !== null && pinnedFrom !== null && configEngine !== pinnedFrom) {
+    throw engineMismatch(
+      `--config browser_engine=${configEngine} disagrees with the --from tree ${fromDir}, which pins the "${pinnedFrom}" engine.`,
+      `Pass --config browser_engine=${pinnedFrom}, or use a --from tree that does not pin another engine.`,
+    );
+  }
+  const engine = requested ?? configEngine ?? pinnedFrom ?? 'cloak';
+  if (!ENGINE_IDS.includes(engine)) {
+    throw unknownEngine(engine);
+  }
   const root = resolveDataRoot(options, context);
   const next = [
     `Restart ${target.label} after an install so it loads the entry.`,
@@ -275,6 +369,7 @@ export async function installResult(options, context) {
     name,
     dataRoot: root.path,
     harness: harness.id,
+    engine,
     eol: detectEol(text),
     indent: detectIndent(text, target.parent),
     node: options.node ?? 'node',
@@ -283,9 +378,13 @@ export async function installResult(options, context) {
   const current = await readCurrent(root.path);
   // Ownership is decided solely by the shim path in the entry. A matching
   // entry is a no-op even before current.json exists (Phase 0 entries point at
-  // the same stable shim).
+  // the same stable shim). Since 2.28.0 the entry must also carry the requested
+  // engine: an entry from an older installer, or one installed for another
+  // engine, is rewritten so STEALTH_ENGINE persists.
   const alreadyCurrent =
-    state.status === 'present-ours' && (!current || current.pluginVersion === schema.pluginVersion);
+    state.status === 'present-ours' &&
+    entryEnvironment(state.entry).STEALTH_ENGINE === engine &&
+    (!current || current.pluginVersion === schema.pluginVersion);
   const changed = !alreadyCurrent;
   let bundle = null;
   if (!options.dryRun && !alreadyCurrent) {
@@ -604,10 +703,15 @@ export async function enableResult(options, context, enabled) {
   const already = target.format === 'toml' ? entry.enabled === enabled : Boolean(entry.disabled) === !enabled;
   const writes = [];
   if (!already && !options.dryRun) {
+    // A rewritten entry keeps the engine recorded in its own env (2.28.0); an
+    // entry from an older installer falls back to the default engine.
+    const recordedEngine = entryEnvironment(entry).STEALTH_ENGINE;
     const value = entryValue(target, {
       name,
       dataRoot: root.path,
       harness: harness.id,
+      engine:
+        typeof recordedEngine === 'string' && recordedEngine.trim() !== '' ? recordedEngine.trim() : 'cloak',
       eol: detectEol(original),
       indent: detectIndent(original, target.parent),
       disabled: !enabled,
@@ -692,6 +796,27 @@ export async function configureResult(options, context) {
       normalized.push({ key: pair.key, value: validated ? validated.value : null });
     }
   }
+  // 2.28.0 (#72): the managed entry env is the host environment the harness
+  // hands the shim (STEALTH_DATA_DIR, STEALTH_HARNESS and, since install
+  // --engine, STEALTH_ENGINE). Preview it as the effective host environment so
+  // --show and --print-env report the engine the installed entry really runs:
+  // the entry env outranks settings documents, and an explicit variable in this
+  // CLI's own environment is overlaid by it the way the harness overlays its
+  // entry env. Without an owned entry the preview env is the CLI env unchanged.
+  let managedEntryEnv = null;
+  if (harness) {
+    try {
+      const previewTarget = await resolveTarget(harness, { scope: options.scope ?? 'user', project }, context);
+      if (!previewTarget.refused) {
+        const previewState = await inspectConfig(previewTarget, name, root.path);
+        if (previewState.status === 'present-ours') managedEntryEnv = entryEnvironment(previewState.entry);
+      }
+    } catch {
+      managedEntryEnv = null;
+    }
+  }
+  const previewEnv = managedEntryEnv === null ? context.env : { ...context.env, ...managedEntryEnv };
+  const previewContext = { ...context, env: previewEnv };
   // Preflight every operation that can fail before the first write: invalid
   // documents are refused by writeSettingsValues, and --print-env must be
   // composable now so a later failure cannot leave a changed tree with
@@ -708,7 +833,7 @@ export async function configureResult(options, context) {
       dataRoot: root.path,
       harness: harness ?? 'claude-code',
       entry: name,
-      env: context.env,
+      env: previewEnv,
       cwd: context.cwd,
     });
   }
@@ -728,7 +853,7 @@ export async function configureResult(options, context) {
     writes.push(result.write);
     for (const item of normalized) written.push({ key: item.key, level, value: item.value });
   }
-  const gated = await gatedPrecedence(options, context, root, harness);
+  const gated = await gatedPrecedence(options, previewContext, root, harness);
   const scopeDocument = await readDocument(settingsDocumentPath(root.path, 'harness', harness)).catch(
     () => null,
   );
@@ -736,7 +861,7 @@ export async function configureResult(options, context) {
     harness,
     entry: name,
     pluginVersion: schema.pluginVersion,
-    settings: effectiveSettings(schema, context),
+    settings: effectiveSettings(schema, { ...previewContext, entryEnv: managedEntryEnv ?? undefined }),
     legend: 'global < harnesses.<h> < entries.<e> < projects.<abs> < host environment',
     settingsDocument:
       ['present', 'invalid'].includes(gated.documents.global?.state) ||
@@ -754,7 +879,7 @@ export async function configureResult(options, context) {
         key,
         entry: name,
         project,
-        env: context.env,
+        env: previewEnv,
         envName: SETTINGS_ENV_NAMES[key],
         scopes: scopeDocument?.parsed ?? null,
       }),
@@ -776,7 +901,7 @@ export async function configureResult(options, context) {
         dataRoot: root.path,
         harness: harness ?? 'claude-code',
         entry: name,
-        env: context.env,
+        env: previewEnv,
         cwd: context.cwd,
       });
     } catch {
@@ -919,6 +1044,9 @@ export async function doctorResult(options, context) {
     checks.push({ name: 'schema', status: 'warning', message: error.message, details: {} });
   }
   const root = resolveDataRoot(options, context);
+  const manifest = await readManifest(root.path);
+  const explicitName =
+    typeof options.name === 'string' && options.name.trim() !== '' ? options.name.trim() : null;
   const targets = await allTargets({ harness: harnessList(options.harness), scope: options.scope }, context);
   for (const target of targets) {
     const suffix = `${target.harness} (${target.scope})`;
@@ -940,7 +1068,11 @@ export async function doctorResult(options, context) {
       });
       continue;
     }
-    const state = await inspectConfig(target, options.name ?? 'cloakbrowser', root.path);
+    // Q11 (#72): the entry name comes from manifest.json `entries` for this
+    // harness and scope; --name is an explicit override; a tree with no
+    // manifest record keeps the historical `cloakbrowser` default.
+    const entryNames = doctorEntryNames(manifest, target.harness, target.scope, explicitName ?? undefined);
+    const state = await inspectConfig(target, entryNames[0].name, root.path);
     const configStatus = state.parse === 'missing' ? 'warning' : state.parse === 'ok' ? 'ok' : 'error';
     checks.push({
       name: `config ${suffix}`,
@@ -960,27 +1092,33 @@ export async function doctorResult(options, context) {
         message: 'config not readable; entry not checked.',
         details: {},
       });
-    } else if (state.status === 'present-ours') {
-      checks.push({
-        name: `entry ${suffix}`,
-        status: 'ok',
-        message: `Entry points at ${root.path}/bin/run.mjs.`,
-        details: {},
-      });
-    } else if (state.status === 'foreign') {
-      checks.push({
-        name: `entry ${suffix}`,
-        status: 'error',
-        message: `A foreign entry named "${options.name ?? 'cloakbrowser'}" exists in ${target.path}.`,
-        details: { path: target.path },
-      });
-    } else {
-      checks.push({
-        name: `entry ${suffix}`,
-        status: 'warning',
-        message: `Entry absent from ${target.path}.`,
-        details: {},
-      });
+      continue;
+    }
+    for (const { name: entryName, source: entrySource } of entryNames) {
+      const entryState =
+        entryName === entryNames[0].name ? state : await inspectConfig(target, entryName, root.path);
+      if (entryState.status === 'present-ours') {
+        checks.push({
+          name: `entry ${suffix}`,
+          status: 'ok',
+          message: `Entry "${entryName}" points at ${root.path}/bin/run.mjs.`,
+          details: { entry: entryName, entrySource, path: target.path },
+        });
+      } else if (entryState.status === 'foreign') {
+        checks.push({
+          name: `entry ${suffix}`,
+          status: 'error',
+          message: `A foreign entry named "${entryName}" exists in ${target.path}.`,
+          details: { entry: entryName, entrySource, path: target.path },
+        });
+      } else {
+        checks.push({
+          name: `entry ${suffix}`,
+          status: 'warning',
+          message: `Entry "${entryName}" absent from ${target.path}.`,
+          details: { entry: entryName, entrySource },
+        });
+      }
     }
   }
   const current = await readCurrent(root.path);
@@ -1003,15 +1141,19 @@ export async function doctorResult(options, context) {
     current && bundle
       ? await verifyEngineTree(join(root.path, 'engine', current.pluginVersion), bundle.files)
       : null;
+  // Q12 (#72): a --from-installed tree stays a skip (no bundle hashes exist to
+  // verify it against), but the check names the reason and the engine the
+  // installed tree represents, so it is never silently green.
+  const installedEngine = current ? await treeEngineId(join(root.path, 'engine', current.pluginVersion)) : null;
   checks.push({
     name: 'engine-tree',
     status: !verification || verification.total === 0 ? 'skip' : verification.ok ? 'ok' : 'error',
     message: !verification
       ? 'No installed engine tree to verify.'
       : verification.total === 0
-        ? 'No bundle hashes available (--from tree); engine tree not hash-verified.'
+        ? `No bundle hashes available (--from tree); engine tree not hash-verified${installedEngine ? ` (installed tree engine: ${installedEngine})` : ''}.`
         : `${verification.checked}/${verification.total} hashed files match bundle.json${verification.problems.length ? `; ${verification.problems.slice(0, 3).join('; ')}` : ''}.`,
-    details: { verification },
+    details: { verification, installedEngine },
   });
   const gates = await gatedPrecedence(options, context, root, doctorHarness);
   const documentStates = [gates.documents.global, gates.documents.harness].filter(Boolean);
@@ -1071,10 +1213,17 @@ export async function doctorResult(options, context) {
         details: {},
       });
     } else {
+      // Q11 (#72): --start handshakes the installed entry resolved from
+      // manifest.json (--name still overrides), not the historical default name.
+      const startEntry =
+        explicitName ??
+        manifestEntryNames(manifest, doctorHarness, options.scope ?? 'user')[0] ??
+        manifestEntryNames(manifest, doctorHarness)[0] ??
+        'cloakbrowser';
       start = await startCheck({
         dataRoot: root.path,
         harness: doctorHarness,
-        entry: options.name ?? 'cloakbrowser',
+        entry: startEntry,
         timeout: Number(options.timeout ?? 45000),
         env: context.env,
         era: options.era ?? 'classic',

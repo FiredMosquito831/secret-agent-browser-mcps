@@ -363,3 +363,37 @@ describe('D0 gate on the plugin path', () => {
     expect(aliasSettings.on_locked).toMatchObject({ level: 'global', source: 'document' });
   }, 60_000);
 });
+
+describe('browser_engine is document-capable (2.28.0)', () => {
+  it('selects the engine from a settings document when the host env names none; the host env wins when set', async () => {
+    const root = tempRoot();
+    const dataDir = path.join(root, 'data');
+    createRuntime(dataDir);
+    const capture = path.join(root, 'env.json');
+    // No STEALTH_ENGINE in the host env: the global document names playwright,
+    // and the broker resolves its engine from that derived value.
+    writeJson(path.join(dataDir, 'settings.json'), {
+      version: 1,
+      settings: { browser_engine: 'playwright' },
+    });
+    const fromDocument = await run(
+      { dataDir, captureFile: capture, pluginPath: false, extraEnv: { STEALTH_ENGINE: undefined } },
+      root,
+    );
+    expect(fromDocument.capabilities.engine).toBe('playwright');
+    expect(fromDocument.capabilities.engineSource).toBe('STEALTH_ENGINE');
+    expect((fromDocument.capabilities.precedence as Json).settings).toMatchObject({
+      browser_engine: { level: 'global', source: 'document', value: 'playwright', skipped: [] },
+    });
+    // The host env (session level) is never overridden by a document.
+    writeJson(path.join(dataDir, 'settings.json'), {
+      version: 1,
+      settings: { browser_engine: 'camoufox' },
+    });
+    const sessionWins = await run({ dataDir, captureFile: capture, pluginPath: false }, root);
+    expect(sessionWins.capabilities.engine).toBe('playwright');
+    expect((sessionWins.capabilities.precedence as Json).settings).toMatchObject({
+      browser_engine: { level: 'session', source: 'setting', value: 'playwright', skipped: [] },
+    });
+  }, 60_000);
+});

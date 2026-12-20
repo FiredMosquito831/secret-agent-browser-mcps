@@ -333,7 +333,45 @@ function parseDisabledTools(value) {
   );
 }
 
-const selected = resolveEngine(process.env);
+// The plugin data root the launchers use. CLAUDE_PLUGIN_DATA (set by Claude
+// Code's plugin manager) wins over STEALTH_DATA_DIR, so a host-level alias can
+// never move a working plugin install; the shared resolver serves the launchers,
+// the Python entry and both CLI scripts from the same rule.
+const DATA_ROOT = resolveDataRoot(process.env, path.join(homedir(), '.cloakbrowser-mcp-plugin'), log);
+const PLUGIN_DATA_DIR = DATA_ROOT.dir;
+
+// 2.26.0: decide FIRST whether a settings document may be probed. A plugin
+// install (CLAUDE_PLUGIN_DATA, no alias, no explicit opt-in) reads no document
+// at all, with or without files present. Only the derived `settingsEnv` carries
+// document-won values into the existing resolvers and the single spawn path.
+const settingsLevel = resolveSettingsLevel(process.env, log);
+const harness = resolveHarness(process.env, log);
+const documentRead = readSettingsDocuments({
+  env: process.env,
+  dataDir: PLUGIN_DATA_DIR,
+  harnessId: harness.id,
+  settingsLevel: settingsLevel.value,
+  log,
+});
+const documentsEnabled = documentRead.enabled;
+const settingsDocuments = documentRead.documents;
+// 2.28.0: browser_engine is document-capable, so a settings document may name
+// the engine. Resolve the documented settings once BEFORE the engine is chosen
+// and select the engine from that derived environment; the document value is
+// written to the derived STEALTH_ENGINE only, never to process.env. The plugin
+// path (documents gated off) reads process.env exactly as before, and the full
+// resolution below runs again once the engine and its profiles are known.
+const enginePrepass = documentsEnabled
+  ? resolveLayeredSettings({
+      env: process.env,
+      documents: settingsDocuments,
+      settingsLevel: settingsLevel.value,
+      dataRootEnabled: true,
+      log,
+    })
+  : null;
+
+const selected = resolveEngine(enginePrepass === null ? process.env : enginePrepass.env);
 const loaded = loadEngineConfiguration({
   enginesDir: ENGINES_DIR,
   profilesFile: PROFILES_FILE,
@@ -369,28 +407,6 @@ if (engineError === null) {
   }
 }
 
-// The plugin data root the launchers use. CLAUDE_PLUGIN_DATA (set by Claude
-// Code's plugin manager) wins over STEALTH_DATA_DIR, so a host-level alias can
-// never move a working plugin install; the shared resolver serves the launchers,
-// the Python entry and both CLI scripts from the same rule.
-const DATA_ROOT = resolveDataRoot(process.env, path.join(homedir(), '.cloakbrowser-mcp-plugin'), log);
-const PLUGIN_DATA_DIR = DATA_ROOT.dir;
-
-// 2.26.0: decide FIRST whether a settings document may be probed. A plugin
-// install (CLAUDE_PLUGIN_DATA, no alias, no explicit opt-in) reads no document
-// at all, with or without files present. Only the derived `settingsEnv` carries
-// document-won values into the existing resolvers and the single spawn path.
-const settingsLevel = resolveSettingsLevel(process.env, log);
-const harness = resolveHarness(process.env, log);
-const documentRead = readSettingsDocuments({
-  env: process.env,
-  dataDir: PLUGIN_DATA_DIR,
-  harnessId: harness.id,
-  settingsLevel: settingsLevel.value,
-  log,
-});
-const documentsEnabled = documentRead.enabled;
-const settingsDocuments = documentRead.documents;
 const settingsResolution = resolveLayeredSettings({
   env: process.env,
   documents: settingsDocuments,

@@ -105,7 +105,11 @@ export async function main(argv = process.argv.slice(2), io) {
         'handshake era for --start: classic (default) or 2026 (server/discover probe first, answer awaited, then initialize)',
       )
       .option('--harness <name>', 'limit to one harness (repeatable)', collect, [])
-      .option('--scope <scope>', 'limit to user or project'),
+      .option('--scope <scope>', 'limit to user or project')
+      .option(
+        '--name <entry>',
+        'entry name to check (default: resolved from manifest.json entries, else cloakbrowser)',
+      ),
   ).action(async (harness, options) => {
     if (harness) options.harness = [harness];
     if (options.browser) {
