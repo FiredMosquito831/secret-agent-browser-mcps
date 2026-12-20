@@ -9,7 +9,9 @@
 //
 // Protocol rules: stdout carries JSON-RPC lines only; every log goes to stderr.
 // Windows rules: no detached children, stdin EOF is the shutdown signal, and the
-// backend process tree is killed with taskkill after a 300 ms grace period.
+// backend process tree is killed with taskkill after a 300 ms grace period. Since
+// 2.29.0 the broker also lives in a kill-on-close Job Object (lib/reap.mjs): the
+// tree dies with the broker even when no broker code runs.
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -60,6 +62,7 @@ import {
 import { DATA_ROOT_SOURCES, launcherSettingsReport, resolveDataRoot } from './lib/launcher-settings.mjs';
 import { PING_TIMEOUT_ENGINE_ID, pingTimeoutProblemNote, resolvePingTimeout } from './lib/ping-timeout.mjs';
 import { readProvisioningRecord } from './lib/provision.mjs';
+import { createJobGuard, killProcessTree } from './lib/reap.mjs';
 import { readToolCache, toolCacheKey, toolCachePath, writeToolCache } from './lib/tool-cache.mjs';
 import {
   globalPointerReport,
@@ -172,6 +175,13 @@ const PROFILES_FILE = path.join(ENGINES_DIR, 'profiles.json');
 const PLUGIN_MANIFEST = path.join(PLUGIN_ROOT, '.claude-plugin', 'plugin.json');
 const SHUTDOWN_GRACE_MS = 300;
 const LOG_PREFIX = '[secret-agent-browser-mcps-broker]';
+
+// Process reaping (2.29.0, #70). The kill-on-close Job Object guard starts as
+// early as possible on Windows; the broker waits (bounded) for its answer
+// before it spawns anything or reads the client, so every descendant the broker
+// creates is already a member of the job. On POSIX this is an inert guard and
+// resolves at once.
+const jobGuard = createJobGuard({ log: (message) => log(message) });
 
 // Appended to a rejected initialize when the backend serves the 2026-07-28
 // protocol era (the Camoufox wrapper stack before plugin 2.9.2, where every
@@ -3627,6 +3637,10 @@ const state = {
   // restarts; every key below is reported additively and only when it applies,
   // so a healthy payload is byte-identical.
   backendSubstate: null,
+  // Process reaping (2.29.0, #70): the last process-tree kill that failed after
+  // its one bounded retry, or null. Reported additively as backendKillFailure
+  // only when it is set, so a healthy payload is byte-identical.
+  killFailure: null,
   restart: {
     // Automatic restarts since the last successful tool call: the 5-minute cap.
     window: 0,
@@ -5323,6 +5337,9 @@ function capabilitiesPayload(clientRoots) {
     // automatic restarts ran and how the last one ended.
     ...(state.backendSubstate === null ? {} : { backendSubstate: state.backendSubstate }),
     ...(restartNow === null ? {} : { backendRestart: restartNow }),
+    // Process reaping (2.29.0, #70): the last process-tree kill that failed
+    // even after its one bounded retry, present only when that happened.
+    ...(state.killFailure === null ? {} : { backendKillFailure: state.killFailure }),
     profileLock: lockLifetimeFields(state.profile.lock, 'bridge'),
     ...(state.profile.engineLock === null
       ? {}
@@ -5544,6 +5561,9 @@ function statusPayload() {
     // automatic restarts ran and how the last one ended.
     ...(state.backendSubstate === null ? {} : { backendSubstate: state.backendSubstate }),
     ...(restartNow === null ? {} : { backendRestart: restartNow }),
+    // Process reaping (2.29.0, #70): the last process-tree kill that failed
+    // even after its one bounded retry, present only when that happened.
+    ...(state.killFailure === null ? {} : { backendKillFailure: state.killFailure }),
     profileLock: lockLifetimeFields(state.profile.lock, 'bridge'),
     ...(state.profile.engineLock === null
       ? {}
@@ -6204,26 +6224,39 @@ function forwardToBackend(line) {
   }
 }
 
+function recordKillFailure(pid, result) {
+  state.killFailure = {
+    pid,
+    attempts: result.attempts ?? null,
+    status: result.status ?? null,
+    detail: result.detail ?? null,
+    at: new Date().toISOString(),
+  };
+}
+
+// Kill a backend process tree (Q16-Q18). Synchronous, so it is safe inside a
+// process 'exit' handler. Windows uses `taskkill /T /F` with one bounded retry
+// (lib/reap.mjs killProcessTree); POSIX keeps SIGKILL on the direct child. A
+// failure that survives the retry is recorded and reported as
+// backendKillFailure; it never loops.
 function killBackendTree(target = state.child) {
   const child = target;
   if (child === null || child.pid === undefined) {
-    return;
+    return { ok: true, attempts: 0, status: null, detail: 'no backend process' };
   }
-  if (process.platform === 'win32') {
-    const result = spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
-      stdio: ['ignore', 'ignore', 'ignore'],
-      windowsHide: true,
-    });
-    if (result.status !== 0) {
-      log(`taskkill for pid ${child.pid} exited with status ${String(result.status)}`);
-    }
-    return;
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return { ok: true, attempts: 0, status: null, detail: 'backend already exited' };
   }
-  try {
-    child.kill('SIGKILL');
-  } catch (error) {
-    log(`failed to kill backend pid ${child.pid}: ${error.message}`);
+  const result = killProcessTree(child.pid, { log: (message) => log(message) });
+  if (!result.ok) {
+    recordKillFailure(child.pid, result);
+    log(
+      `could not kill the backend process tree pid ${child.pid} after ${String(result.attempts)} attempt(s) ` +
+        `(status ${String(result.status)}${result.detail === null ? '' : `, ${result.detail}`}); ` +
+        'the backend may still be running; this is reported as backendKillFailure',
+    );
   }
+  return result;
 }
 
 // --- copy-mode session lifecycle --------------------------------------------
@@ -6453,12 +6486,64 @@ function completeShutdown() {
   process.exit(0);
 }
 
-// An uncaught error exits without beginShutdown; release the base lock there too
-// (the tree is kept). SIGKILL runs no hook, which is why every preflight also
-// reclaims by pid liveness.
+// Kill the backend tree while there is still a launcher to anchor the kill on.
+// Never throws and never blocks long: the job object closes on broker exit.
+function killBackendTreeForExit() {
+  try {
+    killBackendTree();
+  } catch (error) {
+    log(`exit: could not kill the backend process tree: ${error?.message ?? String(error)}`);
+  }
+}
+
+// An uncaught error exits without beginShutdown: kill the backend tree
+// synchronously there (Q16), and release the base lock. SIGKILL runs no hook;
+// the kill-on-close Job Object covers that case on Windows, which is why every
+// preflight also reclaims by pid liveness.
 process.on('exit', () => {
+  killBackendTreeForExit();
   releaseCopyBaseLock();
 });
+
+// Close the backend's leftover job members (a dead launcher's descendants) and
+// then finish the shutdown. Bounded: the sweep answers or times out inside
+// jobGuard.sweep, and a guard that is not running answers at once.
+function sweepThenCompleteShutdown() {
+  if (jobGuard.active !== true) {
+    completeShutdown();
+    return;
+  }
+  jobGuard.sweep(1500).then(
+    (result) => {
+      if (result !== null && typeof result === 'object' && result.killed > 0) {
+        log(`shutdown: stopped ${result.killed} surviving backend process(es) in the process job`);
+      }
+      completeShutdown();
+    },
+    () => completeShutdown(),
+  );
+}
+
+// Stop the descendants a launcher that already exited left behind (L1/L3). The
+// helper walks one parent-id snapshot from the dead launcher's pid (its
+// children keep that parent id after it exits) and terminates only those, so a
+// backend restarted meanwhile — a new launcher with a new pid — is never
+// touched. Fire-and-forget: the request is bounded inside jobGuard.killTree.
+function sweepOrphanedBackendProcesses(reason, launcherPid) {
+  if (jobGuard.active !== true || !Number.isInteger(launcherPid) || launcherPid < 1) {
+    return;
+  }
+  jobGuard.killTree(launcherPid).then(
+    (result) => {
+      if (result !== null && typeof result === 'object' && result.killed > 0) {
+        log(
+          `${reason}: stopped ${result.killed} surviving backend process(es) left by launcher pid ${launcherPid}`,
+        );
+      }
+    },
+    () => {},
+  );
+}
 
 function beginShutdown() {
   if (state.shuttingDown) {
@@ -6472,7 +6557,10 @@ function beginShutdown() {
   log('stdin closed; stopping backend');
   const child = state.child;
   if (child === null || child.exitCode !== null || child.signalCode !== null) {
-    completeShutdown();
+    // Q17: the launcher already exited, but its descendants (shim, Python
+    // worker, driver, browser) can still be alive. Nothing anchors a taskkill
+    // /T on a dead pid; the job object's sweep is what stops them.
+    sweepThenCompleteShutdown();
     return;
   }
   try {
@@ -6485,7 +6573,7 @@ function beginShutdown() {
       log(`backend still alive after ${SHUTDOWN_GRACE_MS} ms; killing process tree pid=${child.pid}`);
       killBackendTree();
     }
-    setTimeout(() => completeShutdown(), 100);
+    setTimeout(() => sweepThenCompleteShutdown(), 100);
   }, SHUTDOWN_GRACE_MS);
 }
 
@@ -7085,13 +7173,18 @@ function startBackend() {
         recordSeatDenial(denial, 'the backend exit');
       }
       drainPendingRequests(backendDescription());
+      // The launcher is gone, but the descendants it created (shim, Python
+      // worker, driver, browser) are still members of the broker's process job.
+      // Stop them now instead of leaving them until the broker exits.
+      sweepOrphanedBackendProcesses('backend exit', child.pid);
     }
     if (state.shuttingDown) {
       // A client-initiated stdin EOF is a normal shutdown, including the
       // forced taskkill path, so do not surface the child's signal code. The
       // copy-mode session tree is discarded and the base lock released here,
-      // after the backend (and its browser tree) has exited.
-      completeShutdown();
+      // after the backend (and its browser tree) has exited; the job sweep
+      // first stops anything the exiting launcher left behind.
+      sweepThenCompleteShutdown();
     }
   });
 }
@@ -7102,72 +7195,71 @@ process.stdout.on('error', (error) => {
   }
 });
 
-readline
-  .createInterface({ input: process.stdin, crlfDelay: Infinity })
-  .on('line', (line) => {
-    if (line.trim() === '') {
-      return;
-    }
-    let message;
-    try {
-      message = JSON.parse(line);
-    } catch {
-      // Preserve the old proxy behaviour for non-JSON input: pass it through.
-      if (!forwardToBackend(line)) {
-        log('dropped non-JSON client line because the backend is unavailable');
-      }
-      return;
-    }
-    if (message === null || typeof message !== 'object' || Array.isArray(message)) {
-      log('dropped client line that is not a JSON-RPC object');
-      return;
-    }
-    // The answer to the broker's own roots/list probe is a response, and the
-    // backend has no request with this id: it is consumed here, never relayed.
-    if (message.method === undefined && message.id === ROOTS_PROBE_ID) {
-      handleClientRootsAnswer(message);
-      return;
-    }
-    // While the artifact directory is unresolved the backend has not started
-    // yet: buffer every line in arrival order and resolve the directory on the
-    // initialize request, which is where the client states whether it supports
-    // roots at all. The buffer is replayed by beginDeferredStart().
-    // A held start (single-seat engine, busy profile) answers the client itself:
-    // the handshake is synthesized and kept for the replay, the tool list comes
-    // from the cache and every call retries. Buffering here would leave the
-    // client waiting for an initialize that cannot come.
-    if (outputDirUnresolved() && state.hold.active === false && state.profile.pendingCopy === null) {
-      deferredStart.lines.push(line);
-      if (message.method === 'initialize') {
-        noteInitializeRequest(message);
-        beginDeferredStart();
+function attachClientInput() {
+  readline
+    .createInterface({ input: process.stdin, crlfDelay: Infinity })
+    .on('line', (line) => {
+      if (line.trim() === '') {
         return;
       }
-      const isRequest = typeof message.method === 'string' && message.id !== undefined && message.id !== null;
-      if (isRequest && message.method === 'server/discover') {
-        // A 2026-era client MAY wait for this answer before initialize (#71):
-        // answer it now, keep the line buffered for the backend replay.
-        answerDeferredDiscover(message);
+      let message;
+      try {
+        message = JSON.parse(line);
+      } catch {
+        // Preserve the old proxy behaviour for non-JSON input: pass it through.
+        if (!forwardToBackend(line)) {
+          log('dropped non-JSON client line because the backend is unavailable');
+        }
         return;
       }
-      if (isRequest) {
-        // No initialize is coming (or this client never sends one): the
-        // plugin-data default is all that can be chosen, and the backend must
-        // start now to answer this request as before.
-        beginDeferredStartWithoutRoots(message.method);
+      if (message === null || typeof message !== 'object' || Array.isArray(message)) {
+        log('dropped client line that is not a JSON-RPC object');
+        return;
       }
-      return;
-    }
-    handleClientRequest(message, line);
-  })
-  .on('close', beginShutdown);
+      // The answer to the broker's own roots/list probe is a response, and the
+      // backend has no request with this id: it is consumed here, never relayed.
+      if (message.method === undefined && message.id === ROOTS_PROBE_ID) {
+        handleClientRootsAnswer(message);
+        return;
+      }
+      // While the artifact directory is unresolved the backend has not started
+      // yet: buffer every line in arrival order and resolve the directory on the
+      // initialize request, which is where the client states whether it supports
+      // roots at all. The buffer is replayed by beginDeferredStart().
+      // A held start (single-seat engine, busy profile) answers the client itself:
+      // the handshake is synthesized and kept for the replay, the tool list comes
+      // from the cache and every call retries. Buffering here would leave the
+      // client waiting for an initialize that cannot come.
+      if (outputDirUnresolved() && state.hold.active === false && state.profile.pendingCopy === null) {
+        deferredStart.lines.push(line);
+        if (message.method === 'initialize') {
+          noteInitializeRequest(message);
+          beginDeferredStart();
+          return;
+        }
+        const isRequest =
+          typeof message.method === 'string' && message.id !== undefined && message.id !== null;
+        if (isRequest && message.method === 'server/discover') {
+          // A 2026-era client MAY wait for this answer before initialize (#71):
+          // answer it now, keep the line buffered for the backend replay.
+          answerDeferredDiscover(message);
+          return;
+        }
+        if (isRequest) {
+          // No initialize is coming (or this client never sends one): the
+          // plugin-data default is all that can be chosen, and the backend must
+          // start now to answer this request as before.
+          beginDeferredStartWithoutRoots(message.method);
+        }
+        return;
+      }
+      handleClientRequest(message, line);
+    })
+    .on('close', beginShutdown);
 
-for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
-  process.on(signal, beginShutdown);
-}
-
-if (state.engineError !== null) {
-  log(state.engineError);
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+    process.on(signal, beginShutdown);
+  }
 }
 
 // The artifact directory can depend on the client's roots (2.10.1). When it
@@ -7203,4 +7295,23 @@ function startBackendAtStartup() {
   startBackend();
 }
 
-startBackendAtStartup();
+// Process reaping (2.29.0, #70): wait (bounded) for the Windows job guard to
+// assign this broker to its kill-on-close job BEFORE reading the client or
+// starting anything, so every process the broker creates is a member of the
+// job. On POSIX, and when the helper fails, the guard answers at once and the
+// start-up order is as before.
+async function brokerMain() {
+  const guard = await jobGuard.ready;
+  if (guard.ok) {
+    log('process job guard active: this broker and its backend tree are in a kill-on-close job object');
+  } else if (process.platform === 'win32') {
+    log(`process job guard unavailable (${guard.reason}); broker and launcher tree kills remain the cleanup`);
+  }
+  if (state.engineError !== null) {
+    log(state.engineError);
+  }
+  attachClientInput();
+  startBackendAtStartup();
+}
+
+brokerMain();
