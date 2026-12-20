@@ -386,7 +386,7 @@ export async function installResult(options, context) {
   const alreadyCurrent =
     state.status === 'present-ours' &&
     entryEnvironment(state.entry).STEALTH_ENGINE === engine &&
-    (!current || current.pluginVersion === schema.pluginVersion);
+    (!current || (current.pluginVersion === schema.pluginVersion && current.cliVersion === CLI_VERSION));
   const changed = !alreadyCurrent;
   let bundle = null;
   if (!options.dryRun && !alreadyCurrent) {
@@ -622,16 +622,27 @@ export async function updateResult(options, context) {
   const root = resolveDataRoot(options, context);
   const bundle = await loadBundle(options, context);
   const installed = await readCurrent(root.path);
-  const newer = installed?.pluginVersion !== bundle.pluginVersion;
-  // A shim entry may already run a newer runtime than this CLI bundles (for
-  // example after an automatic update). Never silently replace it with the
-  // CLI's older bundled generation: update the CLI instead. An explicit
-  // `--from <tree>` remains a deliberate rollback.
+  // A newer installer release can ship the same runtime with refreshed shim
+  // files and a new cliVersion (for example 1.2.0 on the 2.29.0 runtime): the
+  // selected runtime and the recorded cliVersion are both compared so a
+  // same-runtime root still receives the new shim and current.json cliVersion.
+  const pluginDiff = installed ? compareVersions(bundle.pluginVersion, installed.pluginVersion) : 1;
+  const cliDiff = installed ? compareVersions(bundle.cliVersion, installed.cliVersion ?? '0.0.0') : 1;
+  const explicitTree = bundle.bundled === false;
+  // An explicit --from tree keeps its deliberate install/rollback semantics
+  // (any recorded difference is applied); the bundled generation only ever
+  // moves forward.
+  const newer = explicitTree
+    ? !installed ||
+      installed.pluginVersion !== bundle.pluginVersion ||
+      installed.cliVersion !== bundle.cliVersion
+    : !installed || pluginDiff > 0 || (pluginDiff === 0 && cliDiff > 0);
+  // A shim entry may already run a newer runtime or a newer installer shim
+  // than this CLI bundles (for example after an automatic update). Never
+  // silently replace it with the CLI's older bundled generation: update the
+  // CLI instead. An explicit `--from <tree>` remains a deliberate rollback.
   const downgrade = Boolean(
-    installed &&
-    newer &&
-    bundle.bundled !== false &&
-    compareVersions(bundle.pluginVersion, installed.pluginVersion) < 0,
+    installed && !explicitTree && (pluginDiff < 0 || (pluginDiff === 0 && cliDiff < 0)),
   );
   const keep = Number(options.keep ?? 2);
   if (!Number.isInteger(keep) || keep < 1) {
@@ -649,7 +660,10 @@ export async function updateResult(options, context) {
       current: installed,
       available: { cliVersion: CLI_VERSION, pluginVersion: bundle.pluginVersion },
       changed: false,
-      reason: `installed runtime ${installed.pluginVersion} is newer than this CLI's bundled runtime ${bundle.pluginVersion}; update the CLI instead`,
+      reason:
+        pluginDiff < 0
+          ? `installed runtime ${installed.pluginVersion} (installer ${installed.cliVersion ?? 'unknown'}) is newer than this CLI's bundled runtime ${bundle.pluginVersion} (installer ${bundle.cliVersion}); update the CLI instead`
+          : `installed installer ${installed.cliVersion ?? 'unknown'} is newer than this CLI's bundled installer ${bundle.cliVersion} for runtime ${bundle.pluginVersion}; update the CLI instead`,
       dataRoot: root.path,
     });
   }

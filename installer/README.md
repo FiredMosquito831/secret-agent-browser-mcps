@@ -197,8 +197,9 @@ Exceptions: Claude Code's native plugin uses its marketplace auto-update above; 
 versioned broker file directly (such as the current direct-cache Codex entry) does not follow the
 shim and must be migrated explicitly. Roots materialised by installer 1.1.4 or earlier carry the old
 shim and do not auto-update until one `sabm update` (or install) from installer 1.2.0 replaces the
-shim files; after that single update, auto-update maintains the root. `sabm list --json` reports the
-policy and last check state under `autoUpdate`.
+shim files; that update also applies when the runtime version is unchanged and only the recorded
+installer cliVersion is older. After that single update, auto-update maintains the root.
+`sabm list --json` reports the policy and last check state under `autoUpdate`.
 
 ## Interactive menu (`sabm`, `sabm tui`)
 
