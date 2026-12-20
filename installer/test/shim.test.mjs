@@ -301,6 +301,9 @@ test('doctor --start --era 2026 fails within --timeout when server/discover is n
     DISCOVER_SILENT_STUB_SERVER,
   );
   const order = join(tree.root, 'discover-silent-order.log');
+  // budget: includes cold startup of both the shim and stub on loaded CI runners;
+  // the stub must receive discover before the timeout can prove the wait order.
+  const timeout = 4000;
   const started = Date.now();
   const result = await invoke(
     [
@@ -310,7 +313,7 @@ test('doctor --start --era 2026 fails within --timeout when server/discover is n
       '--era',
       '2026',
       '--timeout',
-      '600',
+      String(timeout),
       '--json',
       '--from',
       SCHEMA_FROM,
