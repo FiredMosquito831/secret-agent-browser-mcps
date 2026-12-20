@@ -174,6 +174,11 @@ const ENGINES_DIR = path.join(PLUGIN_ROOT, 'engines');
 const PROFILES_FILE = path.join(ENGINES_DIR, 'profiles.json');
 const PLUGIN_MANIFEST = path.join(PLUGIN_ROOT, '.claude-plugin', 'plugin.json');
 const SHUTDOWN_GRACE_MS = 300;
+// A dead-backend restart waits, bounded, for a just-stopped browser's engine
+// lock (an OS exclusive-open probe) to be released before it declares the
+// profile held by another session (2.29.0, #70).
+const ENGINE_LOCK_RELEASE_WAIT_MS = 1500;
+const ENGINE_LOCK_RELEASE_WAIT_CHUNK_MS = 100;
 const LOG_PREFIX = '[secret-agent-browser-mcps-broker]';
 
 // Process reaping (2.29.0, #70). The kill-on-close Job Object guard starts as
@@ -4270,7 +4275,19 @@ function attemptDeadBackendRestart(reason) {
   // The single-seat rule is absolute: never start a second CloakBrowser. Both
   // start-time lock reads run again here, before anything is spawned.
   const dir = recoveryProfileDir();
-  const blocked = profileStillBlocked(dir);
+  let blocked = profileStillBlocked(dir);
+  if (blocked.blocked && blocked.engineLock !== null) {
+    // The engine lock (parent.lock) is an OS exclusive-open probe: a browser
+    // this session just stopped can keep the file held for a few milliseconds
+    // while Windows tears the process down. Wait a bounded moment for it to
+    // clear before declaring another session the owner; a lock another live
+    // browser really holds still refuses after the wait.
+    const deadline = Date.now() + ENGINE_LOCK_RELEASE_WAIT_MS;
+    while (blocked.blocked && Date.now() < deadline) {
+      sleepSync(ENGINE_LOCK_RELEASE_WAIT_CHUNK_MS);
+      blocked = profileStillBlocked(dir);
+    }
+  }
   if (blocked.blocked) {
     if (singleSeat) {
       // A held profile goes down the existing 2.16.0 hold path, never a restart:

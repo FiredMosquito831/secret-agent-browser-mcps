@@ -978,14 +978,13 @@ def main() -> None:
             import camoufox.async_api  # noqa: F401 - imported for its side effects
         except Exception as exc:  # noqa: BLE001 - a warm-up must never stop the server from starting
             print(f'camoufox warm-up import failed: {exc}', file=sys.stderr, flush=True)
+        # L4 (2.29.0, #70): record the wrapper server object and its loop so the
+        # parent-death watchdog can ask it to close its backends, then start the
+        # watchdog. The hook is best effort and never raises.
+        _hook_wrapper_server_state()
         _start_parent_watchdog_safely()
     _apply_identity_safely()
     _apply_password_manager_safely()
-    if sys.platform == 'win32':
-        try:
-            _hook_wrapper_server_state()
-        except Exception:  # noqa: BLE001 - the hook is an optimisation only
-            pass
     from camoufox_playwright_mcp.cli import main as wrapper_main
 
     wrapper_main()

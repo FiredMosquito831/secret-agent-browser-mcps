@@ -214,10 +214,11 @@ describe('L5 idle resolution (STEALTH_BACKEND_IDLE_MS)', () => {
       const resolved = reap.resolveBackendIdleMs({ STEALTH_BACKEND_IDLE_MS: bad }, (message) =>
         notes.push(message),
       );
-      expect(resolved.ms, bad).toBe(900000);
-      expect(resolved.source, bad).toBe('default');
-      expect(notes.length, bad).toBe(1);
+      expect(resolved.ms).toBe(900000);
+      expect(resolved.source).toBe('default');
+      expect(notes.length).toBe(1);
       expect(notes[0]).toContain('STEALTH_BACKEND_IDLE_MS');
+      expect(resolved.note).toBe(notes[0]);
     }
   });
 });
@@ -611,7 +612,9 @@ describe('L3/L5 superviseWindowsChild', () => {
     }
     expect(supervisor.shuttingDown).toBe(true);
     const elapsed = Date.now() - started;
+    // budget: the notification that resets the 300 ms idle window lands at ~200 ms; a reaper that counted the heartbeat answer or the ping would fire at ~300 ms, so anything below 420 ms means the clock was not reset.
     expect(elapsed).toBeGreaterThanOrEqual(420);
+    // budget: expected ~500 ms (200 ms + the 300 ms window) plus the 40 ms grace kill; 1500 ms is slack for a loaded Windows timer without hiding a clock that never fires.
     expect(elapsed).toBeLessThan(1500);
     expect(ended()).toBe(true);
   });
@@ -645,7 +648,9 @@ describe('L3/L5 superviseWindowsChild', () => {
     answer('{"jsonrpc":"2.0","id":21,"result":{"content":[{"type":"text","text":"ok"}]}}\n');
     expect(await pollUntil(() => supervisor.shuttingDown, 1500, 10)).toBe(true);
     const afterAnswer = Date.now() - answeredAt;
+    // budget: the idle window is 180 ms and restarts only when the response arrives; firing in under 150 ms would mean the suspended clock was still running.
     expect(afterAnswer).toBeGreaterThanOrEqual(150);
+    // budget: expected ~180 ms after the answer (the 40 ms grace kill follows, not counted here); 1200 ms is slack for a loaded runner.
     expect(afterAnswer).toBeLessThan(1200);
   });
 
@@ -728,8 +733,8 @@ describe('L1 job guard switch and POSIX behaviour', () => {
     expect(source).toContain('signalExitCode(signal)');
     for (const launcher of ['launch.mjs', 'launch-camoufox-native.mjs', 'launch-kameleo.mjs']) {
       const other = readFileSync(path.join(repoRoot, 'shared', 'core', launcher), 'utf8');
-      expect(other, launcher).not.toMatch(reRaise);
-      expect(other, launcher).toContain('128 + (osConstants.signals[signal] ?? 0)');
+      expect(other).not.toMatch(reRaise);
+      expect(other).toContain('128 + (osConstants.signals[signal] ?? 0)');
     }
   });
 });
@@ -962,12 +967,13 @@ function startBroker(pluginDir: string, dataDir: string, options: BrokerOptions 
     trackedPids.add(child.pid);
   }
   let stderr = '';
-  child.stderr?.on('data', (chunk) => {
+  child.stderr?.on('data', (chunk: Buffer) => {
     stderr += chunk.toString('utf8');
   });
   const pending = new Map<string, (response: JsonRpcResponse) => void>();
-  child.stdout?.on('data', (chunk) => {
-    for (const line of chunk.toString('utf8').split('\n')) {
+  child.stdout?.on('data', (chunk: Buffer) => {
+    const text: string = chunk.toString('utf8');
+    for (const line of text.split('\n')) {
       if (line.trim() === '') {
         continue;
       }
@@ -1092,6 +1098,7 @@ function helperPidsFor(brokerPid: number): number[] {
   const script =
     'Get-CimInstance Win32_Process -Filter "Name=\'powershell.exe\'" | ' +
     'Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress';
+  // eslint-disable-next-line no-restricted-syntax -- a read-only process listing (Win32_Process) to prove the job-guard helper exits; it does not hold a lock
   const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
     encoding: 'utf8',
     timeout: 20000,
@@ -1324,7 +1331,7 @@ if (mode === 'hard') {
         stdio: 'ignore',
         windowsHide: true,
       });
-      const pid = child.pid as number;
+      const pid = child.pid!;
       trackedPids.add(pid);
       const exited = new Promise<void>((resolve) => child.on('exit', () => resolve()));
       await pollUntil(() => existsSync(ready), 5000, 20);
