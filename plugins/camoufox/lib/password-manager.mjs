@@ -1280,6 +1280,9 @@ export async function applyCamoufoxOverlay(options) {
       executable: options.binary,
       log: options.log ?? (() => {}),
       note: `Camoufox overlay: setup could not complete (${error.message}); the stock build is used.`,
+      // 2.27.1: keep the failure kind in the record (another start preparing the
+      // overlay is `busy`; a foreign overlay root or a lock error keeps its code).
+      extra: { failure: typeof error?.code === 'string' ? error.code : 'transient' },
     });
   } finally {
     if (unlock !== null) unlock();

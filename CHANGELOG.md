@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - Fork-only `npm-release.yml` publishes `secret-agent-browser-mcps` from `installer/` on GitHub releases, installer version bumps, and manual dispatch. It uses npm trusted publishing with provenance, documents the npm dashboard setup including the `npm publish` allowed action, and skips versions already on the registry.
+- Camoufox overlay diagnostics are actionable when the overlay is blocked (#76): `browser_capabilities` and `browser_engine_status` add `passwordManagerBlockedSource`, `passwordManagerBlockedFailure`, `passwordManagerBlockingLeases` and `passwordManagerRemediation` — mirrored as `searchEnginesBlockedSource`, `searchEnginesBlockedFailure`, `searchEnginesBlockingLeases` and `searchEnginesRemediation` — **only** on a blocked start, for every blocked source (`blocked-by-overlay`, `blocked-by-existing-overlay`, `blocked-config`, `blocked-by-build-policy`, plus the retained `blocked-by-existing-policy`), each with its own honest remediation sentence. `BlockedFailure` is the record's failure kind (`transient`, `probe`, `create`, `busy`, `foreign`, `platform`, an error code) or the broker's own re-check reason (`overlay-missing`, `policy-missing`, `policy-mismatch`); `BlockingLeases` is the number of live session leases kept in this plugin's overlay after stale ones were pruned. An applied payload is byte-identical to 2.27.0. Both plugin READMEs gain a Troubleshooting section that says plainly that `browser_close` does not restart the launcher, and names the lease files and the record to inspect.
 
 ### Changed
 
@@ -18,6 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - Camoufox overlay session leases are released when their launcher exits, and stale leases are pruned before the overlay is reported in use. Corrupt, foreign-engine, invalid-pid, dead-pid and recycled-pid leases are removed; a live launcher, an unidentified live pid and the session's own lease are kept and still fail closed, so a dead launcher's reused pid no longer blocks the overlay as `blocked-by-overlay` forever.
+- The Camoufox overlay record now keeps the failure kind (for example `busy`, when another start is preparing the overlay) when the setup lock step fails before the overlay is created or verified; that path previously wrote a blocked record without a `failure` field, so the structured diagnostics had nothing to report for it.
 
 ## [1.15.1] - 2026-10-18
 
