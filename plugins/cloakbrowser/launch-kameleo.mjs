@@ -18,7 +18,7 @@
 // handshake.
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { constants as osConstants, homedir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { buildEndpoint, validateEndpointSetting } from './lib/attach.mjs';
@@ -244,7 +244,9 @@ function main() {
 
   child.on('exit', (code, signal) => {
     if (signal !== null) {
-      process.kill(process.pid, signal);
+      // Q19 (2.29.0): killing ourselves with the same signal reached our own
+      // listener for it, so the launcher never died. Exit 128 + signo instead.
+      process.exit(128 + (osConstants.signals[signal] ?? 0));
       return;
     }
     process.exit(code === null ? 1 : code);

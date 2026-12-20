@@ -91,6 +91,7 @@ describe('shared plugin core', () => {
       'lib/ping-timeout.mjs',
       'lib/profile.mjs',
       'lib/provision.mjs',
+      'lib/reap.mjs',
       'lib/settings-precedence.mjs',
       'lib/surface.mjs',
       'lib/tool-cache.mjs',

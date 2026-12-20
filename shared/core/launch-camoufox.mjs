@@ -20,6 +20,13 @@ import { applyLauncherSettings, resolveDataRoot } from './lib/launcher-settings.
 import { applyPingTimeout, pingTimeoutProblemNote } from './lib/ping-timeout.mjs';
 import { applyCamoufoxOverlay } from './lib/password-manager.mjs';
 import { ensurePython, ensureUv, ensureVenv, writeRuntimeLease } from './lib/provision.mjs';
+import {
+  killProcessTree,
+  resolveBackendIdleMs,
+  signalExitCode,
+  superviseWindowsChild,
+  sweepStaleRuntimeLeases,
+} from './lib/reap.mjs';
 
 const PLUGIN_ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PACKAGE_PIN = 'camoufox-playwright-mcp==0.1.5';
@@ -267,6 +274,11 @@ async function main() {
   const build = resolveOverride(env, 'CAMOUFOX_BROWSER_BUILD', BUILD_PIN);
 
   const paths = await ensureRuntime(env, spec, build);
+  // L6 (2.29.0, #70): before this start adds its own lease, stop a previous
+  // holder of this runtime generation only when its ancestry is verifiably gone
+  // (an orphaned launcher whose creator exited). A live session, on any
+  // profile, is never touched. Windows only; POSIX keeps the previous behaviour.
+  sweepStaleRuntimeLeases(paths.venv, { log });
   // A lease lets a later start name the process that holds this generation instead
   // of saying only "in use". It lives inside the venv root, is written by the
   // process that stays alive for the wrapper's lifetime, and its removal is
@@ -320,25 +332,111 @@ async function main() {
     `starting process pinned to build ${build.replace(/^v/, '')}; executable ${env.CAMOUFOX_EXECUTABLE_PATH}`,
   );
   const entry = path.join(PLUGIN_ROOT, ENTRY);
-  const child = spawn(paths.python, ['-I', entry], { stdio: 'inherit', env, windowsHide: true });
+  const windows = process.platform === 'win32';
+  if (windows) {
+    // L4 (2.29.0, #70): the Python entry's parent-death watchdog watches this
+    // launcher's pid, because the worker's direct parent is the venv shim and
+    // the shim outlives a killed launcher.
+    env.STEALTH_LAUNCHER_PID = String(process.pid);
+  }
+  // Windows (L3/L5): the launcher relays stdin to its child and the child's
+  // stdout back, so it sees both directions of the protocol without taking a
+  // byte from the wrapper; stdin EOF closes the child's stdin, and a period
+  // without client activity (with no call in flight) ends this launcher so the
+  // broker's dead-backend restart respawns it on the next call. POSIX keeps the
+  // inherited stdio and signal forwarding it always had.
+  const child = spawn(
+    paths.python,
+    ['-I', entry],
+    windows
+      ? { stdio: ['pipe', 'pipe', 'inherit'], env, windowsHide: true }
+      : { stdio: 'inherit', env, windowsHide: true },
+  );
 
-  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
-    process.on(signal, () => {
-      child.kill(signal);
+  if (windows) {
+    // The relayed backend stdout is a pipe now: a broker gone (EPIPE) must not
+    // crash the launcher before its own shutdown path runs.
+    process.stdout.on('error', (error) => {
+      if (error.code !== 'EPIPE') {
+        log(`stdout error: ${error.code ?? error.message}`);
+      }
     });
+    const idle = resolveBackendIdleMs(process.env, log);
+    let treeKilled = false;
+    superviseWindowsChild({
+      child,
+      log,
+      idleMs: idle.ms,
+      killTree: (pid) => {
+        treeKilled = true;
+        return killProcessTree(pid);
+      },
+    });
+    // L3: a tree kill on this launcher's own exit. When the launcher leaves
+    // while its child is still alive (a signal, an error), the worker tree dies
+    // with it instead of being orphaned behind the venv shim.
+    process.on('exit', () => {
+      if (treeKilled || child.pid === undefined || child.exitCode !== null || child.signalCode !== null) {
+        return;
+      }
+      killProcessTree(child.pid);
+    });
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+      process.on(signal, () => {
+        process.exit(signalExitCode(signal));
+      });
+    }
+  } else {
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+      process.on(signal, () => {
+        child.kill(signal);
+      });
+    }
   }
 
   child.on('error', (error) => {
     fail(`failed to launch ${spec}: ${error.message}`);
   });
 
-  child.on('exit', (code, signal) => {
-    if (signal !== null) {
-      process.kill(process.pid, signal);
-      return;
-    }
-    process.exit(code === null ? 1 : code);
-  });
+  if (windows) {
+    // The exit code is mirrored only after the relayed stdout has been flushed
+    // (Q19 also fixed: a signalled child maps to 128 + signo instead of a
+    // re-raise the launcher's own listener swallowed).
+    let childResult = null;
+    child.on('exit', (code, signal) => {
+      childResult = { code, signal };
+    });
+    child.on('close', () => {
+      const result = childResult ?? { code: 1, signal: null };
+      const finalCode =
+        result.signal !== null ? signalExitCode(result.signal) : result.code === null ? 1 : result.code;
+      let finished = false;
+      const finish = () => {
+        if (!finished) {
+          finished = true;
+          process.exit(finalCode);
+        }
+      };
+      const guard = setTimeout(finish, 1500);
+      guard.unref?.();
+      try {
+        process.stdout.write('', finish);
+      } catch {
+        finish();
+      }
+    });
+  } else {
+    child.on('exit', (code, signal) => {
+      if (signal !== null) {
+        // Q19: process.kill(process.pid, signal) was delivered to our own
+        // listener for the same signal and the launcher never died. Exit
+        // 128 + signo.
+        process.exit(signalExitCode(signal));
+        return;
+      }
+      process.exit(code === null ? 1 : code);
+    });
+  }
 }
 
 // Run only when invoked as the launcher, so the unit suite can import the pure

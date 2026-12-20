@@ -466,7 +466,7 @@ describe('password_manager in the shipped manifests', () => {
         version: string;
         userConfig: Record<string, { type?: string; default?: unknown; description?: string }>;
       };
-      expect(plugin.version).toBe('2.28.0');
+      expect(plugin.version).toBe('2.29.0');
       const setting = plugin.userConfig.password_manager;
       expect(setting, `${name} declares password_manager`).toBeDefined();
       expect(setting.type).toBe('boolean');
@@ -549,7 +549,7 @@ describe('password_manager in the shipped manifests', () => {
       expect(readme).toContain('search.json.mozlz4');
     }
     expect(readFileSync(path.join(universalDir, 'README.md'), 'utf8')).toContain('native-unavailable');
-    expect(readFileSync(path.join(camoufoxDir, 'README.md'), 'utf8')).toContain('**2.28.0**');
+    expect(readFileSync(path.join(camoufoxDir, 'README.md'), 'utf8')).toContain('**2.29.0**');
   });
 });
 
@@ -2411,6 +2411,7 @@ function createStubPlugin(root: string): string {
     'ping-timeout.mjs',
     'profile.mjs',
     'provision.mjs',
+    'reap.mjs',
     'settings-precedence.mjs',
     'surface.mjs',
     'tool-cache.mjs',
@@ -2487,7 +2488,10 @@ function startBroker(options: {
     }
   });
   let nextId = 1;
-  const request = (method: string, params?: Record<string, unknown>, timeoutMs = 10000) => {
+  // budget: a broker start on Windows waits for the job-guard helper (bounded at 6 s in lib/reap.mjs)
+  // before it reads the client, and a loaded CI runner can stretch that to the bound; 30 s is the
+  // harness timeout, not a product limit.
+  const request = (method: string, params?: Record<string, unknown>, timeoutMs = 30000) => {
     const id = nextId++;
     child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, ...(params ? { params } : {}) })}\n`);
     return new Promise<JsonRpcResponse>((resolve, reject) => {

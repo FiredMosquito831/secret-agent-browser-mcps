@@ -779,11 +779,13 @@ export function runtimeLease(target, options = {}) {
 
 // Write this process's lease into a runtime tree and return the release. A lease
 // that cannot be written is not fatal: it only costs the refusal message its pid.
+// Since 2.29.0 the record also names the creator pid (ppid) so the stale-lease
+// sweep in lib/reap.mjs can tell whether a live holder's ancestry is gone.
 export function writeRuntimeLease(target, options = {}) {
-  const { pid = process.pid } = options;
+  const { pid = process.pid, ppid = process.ppid } = options;
   const file = path.join(target, `.lease-${pid}.json`);
   try {
-    writeFileSync(file, `${JSON.stringify({ pid })}\n`);
+    writeFileSync(file, `${JSON.stringify({ pid, ppid })}\n`);
   } catch {
     return () => {};
   }

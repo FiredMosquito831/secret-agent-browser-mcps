@@ -40,6 +40,7 @@ import hashlib
 import json
 import os
 import sys
+import threading
 import time
 
 IDENTITY_MODE_ENV = 'STEALTH_IDENTITY_MODE'
@@ -662,6 +663,309 @@ def _install_windows_signal_receiver() -> None:
     anyio.open_signal_receiver = lambda *_args, **_kwargs: _EmptyReceiver()
 
 
+# --- parent-death watchdog (L4, 2.29.0, #70) --------------------------------
+# On Windows the worker's direct parent is the venv shim (Scripts\python.exe),
+# which starts the real interpreter and waits on it; the shim's parent is the
+# launcher (node). taskkill /F on the launcher without /T kills only the
+# launcher, and a killed shim leaves the worker with no parent at all, so the
+# watchdog watches both: a SYNCHRONIZE handle to the direct parent, and one to
+# the launcher process id the launcher passes in STEALTH_LAUNCHER_PID. A handle
+# opened while the process is alive stays bound to that process object, so a
+# recycled pid can never look like a live parent. On the first dead watch the
+# worker asks the wrapper to shut down through its own close_all path, waits a
+# bounded grace, and then exits hard with os._exit(1): a wedged event loop or a
+# hanging browser close cannot keep the worker alive. POSIX installs no
+# watchdog (the launcher's signal forwarding and the broker own shutdown there).
+LAUNCHER_PID_ENV = 'STEALTH_LAUNCHER_PID'
+PARENT_WATCH_INTERVAL_S = 0.5
+PARENT_WATCH_GRACE_S = 5.0
+_WAIT_TIMEOUT = 0x00000102
+_SYNCHRONIZE = 0x00100000
+# The wrapper server object and its running event loop, captured best-effort by
+# _hook_wrapper_server_state() so the watchdog can ask it to close its backends.
+_WATCHDOG_SERVER = {'server': None, 'loop': None}
+
+
+def _win_kernel32():
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    kernel32.GetCurrentProcess.argtypes = []
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    return kernel32
+
+
+def _win_ntdll():
+    import ctypes
+    from ctypes import wintypes
+
+    ntdll = ctypes.WinDLL('ntdll')
+    ntdll.NtQueryInformationProcess.argtypes = [
+        wintypes.HANDLE,
+        wintypes.ULONG,
+        ctypes.c_void_p,
+        wintypes.ULONG,
+        ctypes.POINTER(wintypes.ULONG),
+    ]
+    ntdll.NtQueryInformationProcess.restype = ctypes.c_long
+    return ntdll
+
+
+class WindowsProcessWatch:
+    """One watched process: a SYNCHRONIZE handle opened while it was alive."""
+
+    def __init__(self, label, pid, handle):
+        self.label = label
+        self.pid = pid
+        self._handle = handle
+
+    def alive(self):
+        if self._handle is None:
+            return False
+        try:
+            result = _win_kernel32().WaitForSingleObject(self._handle, 0)
+        except Exception:
+            return True
+        if result == _WAIT_TIMEOUT:
+            return True
+        # WAIT_OBJECT_0 (0) means the process exited; anything else (WAIT_FAILED)
+        # is unknown, and unknown never kills a healthy worker.
+        return result != 0
+
+
+def windows_process_watch(label, pid):
+    """Watch process ``pid`` on Windows; a handle of None reads as already gone."""
+    if sys.platform != 'win32':
+        return None
+    if not isinstance(pid, int) or pid < 1:
+        return None
+    try:
+        handle = _win_kernel32().OpenProcess(_SYNCHRONIZE, False, int(pid))
+    except Exception:
+        return WindowsProcessWatch(label, pid, None)
+    return WindowsProcessWatch(label, pid, handle or None)
+
+
+def windows_parent_process_id():
+    """The pid that created this process (InheritedFromUniqueProcessId), or None."""
+    if sys.platform != 'win32':
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    class _ProcessBasicInformation(ctypes.Structure):
+        _fields_ = [
+            ('ExitStatus', ctypes.c_long),
+            ('PebBaseAddress', ctypes.c_void_p),
+            ('AffinityMask', ctypes.c_size_t),
+            ('BasePriority', ctypes.c_long),
+            ('UniqueProcessId', ctypes.c_size_t),
+            ('InheritedFromUniqueProcessId', ctypes.c_size_t),
+        ]
+
+    try:
+        info = _ProcessBasicInformation()
+        status = _win_ntdll().NtQueryInformationProcess(
+            _win_kernel32().GetCurrentProcess(),
+            0,
+            ctypes.byref(info),
+            ctypes.sizeof(info),
+            None,
+        )
+    except Exception:
+        return None
+    if status != 0:
+        return None
+    pid = int(info.InheritedFromUniqueProcessId)
+    return pid if pid > 0 else None
+
+
+def launcher_pid(env=None):
+    """The launcher pid the launcher passed in STEALTH_LAUNCHER_PID, or None."""
+    source = os.environ if env is None else env
+    raw = source.get(LAUNCHER_PID_ENV)
+    text = raw.strip() if isinstance(raw, str) else ''
+    if text.isdigit():
+        pid = int(text)
+        return pid if pid > 0 else None
+    return None
+
+
+def watchdog_watches(env=None):
+    """The processes whose death must end this worker, as (label, pid) pairs.
+
+    Windows only. The direct parent (the venv shim) always; the launcher as
+    well when STEALTH_LAUNCHER_PID names it, because the shim outlives a killed
+    launcher.
+    """
+    if sys.platform != 'win32':
+        return []
+    watches = []
+    parent = windows_parent_process_id()
+    if parent is not None:
+        watches.append(('venv shim', parent))
+    launcher = launcher_pid(env)
+    if launcher is not None and launcher != parent:
+        watches.append(('launcher', launcher))
+    return watches
+
+
+class ParentWatchdog:
+    """Polls the watched processes; on the first dead one, closes and exits.
+
+    ``watches`` is a list of (label, is_alive) pairs. The graceful step asks the
+    wrapper server (``server_state``) to cancel its run scope from the loop
+    thread, which runs the wrapper's own ``backend_pool.close_all()``; the wait
+    is bounded by ``grace_s`` and the process then exits hard through
+    ``exit_fn(1)``. Nothing here can block forever: every step is a fixed sleep.
+    """
+
+    def __init__(
+        self,
+        watches,
+        *,
+        interval_s=PARENT_WATCH_INTERVAL_S,
+        grace_s=PARENT_WATCH_GRACE_S,
+        server_state=None,
+        log=_log,
+        sleep=time.sleep,
+        exit_fn=None,
+        clock=time.monotonic,
+    ):
+        self.watches = list(watches)
+        self.interval_s = interval_s
+        self.grace_s = grace_s
+        self.server_state = _WATCHDOG_SERVER if server_state is None else server_state
+        self._log = log
+        self._sleep = sleep
+        self._exit_fn = os._exit if exit_fn is None else exit_fn
+        self._clock = clock
+        self._attempted = False
+        self.thread = None
+
+    def dead_labels(self):
+        gone = []
+        for label, is_alive in self.watches:
+            try:
+                alive = bool(is_alive())
+            except Exception:
+                alive = True
+            if not alive:
+                gone.append(label)
+        return gone
+
+    def poll_once(self):
+        gone = self.dead_labels()
+        if not gone:
+            return False
+        self._handle_death(gone)
+        return True
+
+    def run(self):
+        while True:
+            self._sleep(self.interval_s)
+            if self.poll_once():
+                return
+
+    def _schedule_wrapper_shutdown(self):
+        state = self.server_state or {}
+        loop = state.get('loop')
+        server = state.get('server')
+        trigger = getattr(server, 'trigger_shutdown', None)
+        if loop is None or trigger is None:
+            return False
+        if self._attempted:
+            return False
+        self._attempted = True
+        try:
+            loop.call_soon_threadsafe(trigger)
+            return True
+        except Exception as exc:  # noqa: BLE001 - a closed loop must not stop the watchdog
+            self._log(f'camoufox reaper: cannot schedule the wrapper shutdown: {exc}')
+            return False
+
+    def _handle_death(self, labels):
+        self._log(
+            f'camoufox reaper: watched parent is gone ({", ".join(labels)}); closing the backend and exiting '
+            f'(bounded {self.grace_s} s)'
+        )
+        self._schedule_wrapper_shutdown()
+        deadline = self._clock() + max(0.0, self.grace_s)
+        while self._clock() < deadline:
+            self._sleep(0.05)
+            self._schedule_wrapper_shutdown()
+        self._log('camoufox reaper: the wrapper did not exit within the grace period; exiting the worker hard')
+        self._exit_fn(1)
+
+
+def _hook_wrapper_server_state():
+    """Capture the wrapper's server object and running loop for the watchdog.
+
+    Best effort: a wrapper without PlaywrightMCPServer.run_async leaves the
+    state empty, and the watchdog then exits the worker hard after its grace.
+    """
+    try:
+        import camoufox_playwright_mcp.mcp.server as server_module
+    except Exception:  # noqa: BLE001 - the watchdog works without the capture
+        return False
+    server_cls = getattr(server_module, 'PlaywrightMCPServer', None)
+    original = getattr(server_cls, 'run_async', None) if server_cls is not None else None
+    if original is None:
+        return False
+
+    async def run_async_capturing(server_self, *args, **kwargs):
+        _WATCHDOG_SERVER['server'] = server_self
+        try:
+            import asyncio
+
+            _WATCHDOG_SERVER['loop'] = asyncio.get_running_loop()
+        except Exception:  # noqa: BLE001 - the loop is only an optimisation
+            _WATCHDOG_SERVER['loop'] = None
+        return await original(server_self, *args, **kwargs)
+
+    try:
+        server_cls.run_async = run_async_capturing
+    except Exception:  # noqa: BLE001 - never stop the server over a hook
+        return False
+    return True
+
+
+def start_parent_watchdog(env=None, log=_log, server_state=None):
+    """Arm the Windows parent-death watchdog thread; returns it, or None."""
+    if sys.platform != 'win32':
+        return None
+    watches = []
+    described = []
+    for label, pid in watchdog_watches(env):
+        watch = windows_process_watch(label, pid)
+        if watch is None:
+            continue
+        watches.append((label, watch.alive))
+        described.append(f'{label} pid={pid}')
+    if not watches:
+        return None
+    log(f'camoufox reaper: watching {", ".join(described)} every {PARENT_WATCH_INTERVAL_S} s')
+    watchdog = ParentWatchdog(watches, server_state=server_state, log=log)
+    thread = threading.Thread(target=watchdog.run, name='camoufox-parent-watchdog', daemon=True)
+    watchdog.thread = thread
+    thread.start()
+    return watchdog
+
+
+def _start_parent_watchdog_safely() -> None:
+    try:
+        start_parent_watchdog()
+    except Exception as exc:  # noqa: BLE001 - the watchdog must never stop the server from starting
+        _log(f'parent watchdog setup failed: {exc}; the worker runs without it')
+
+
 def main() -> None:
     if sys.platform == 'win32':
         _install_windows_signal_receiver()
@@ -674,6 +978,11 @@ def main() -> None:
             import camoufox.async_api  # noqa: F401 - imported for its side effects
         except Exception as exc:  # noqa: BLE001 - a warm-up must never stop the server from starting
             print(f'camoufox warm-up import failed: {exc}', file=sys.stderr, flush=True)
+        # L4 (2.29.0, #70): record the wrapper server object and its loop so the
+        # parent-death watchdog can ask it to close its backends, then start the
+        # watchdog. The hook is best effort and never raises.
+        _hook_wrapper_server_state()
+        _start_parent_watchdog_safely()
     _apply_identity_safely()
     _apply_password_manager_safely()
     from camoufox_playwright_mcp.cli import main as wrapper_main
