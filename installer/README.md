@@ -81,16 +81,16 @@ A same-named external entry is refused, not overwritten. Use a distinct test ent
 
 ## Command reference
 
-| Command | What it does |
-| --- | --- |
-| `install <harness>` (`add`) | Create a managed entry and stage the runtime and shim. `--dry-run` previews without writing. |
-| `uninstall <harness>` (`remove`) | Remove the managed entry and leave profile data in place. `--force` can also remove tracked runtime files. |
-| `update [harness]` | Stage the bundled runtime at the selected data root. Does not rewrite harness configs or profiles. |
-| `configure <harness>` | Show effective settings or set/unset a value at global, harness, entry, or project level. Use `--show`, `--set key=value`, or `--unset key`. |
-| `enable <harness>` / `disable <harness>` | Change the managed entry’s enabled state. |
-| `list` | Inspect paths, entry status, and runtime state. |
-| `doctor [harness]` | Inspect entries with `--static`, or start an MCP handshake with `--start`. |
-| `tui` | Open the interactive menu. Bare `sabm` also opens it in a terminal. |
+| Command                                  | What it does                                                                                                                                 |
+| ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `install <harness>` (`add`)              | Create a managed entry and stage the runtime and shim. `--dry-run` previews without writing.                                                 |
+| `uninstall <harness>` (`remove`)         | Remove the managed entry and leave profile data in place. `--force` can also remove tracked runtime files.                                   |
+| `update [harness]`                       | Stage the bundled runtime at the selected data root. Does not rewrite harness configs or profiles.                                           |
+| `configure <harness>`                    | Show effective settings or set/unset a value at global, harness, entry, or project level. Use `--show`, `--set key=value`, or `--unset key`. |
+| `enable <harness>` / `disable <harness>` | Change the managed entry’s enabled state.                                                                                                    |
+| `list`                                   | Inspect paths, entry status, and runtime state.                                                                                              |
+| `doctor [harness]`                       | Inspect entries with `--static`, or start an MCP handshake with `--start`.                                                                   |
+| `tui`                                    | Open the interactive menu. Bare `sabm` also opens it in a terminal.                                                                          |
 
 Exit codes are `usage` 1, `refused` 2 and `verification_failed` 3. Every non-zero exit prints exactly
 one `sabm/1` line with `writes: []`. Success lists real writes as `{path, action, backup}`; no-ops and
