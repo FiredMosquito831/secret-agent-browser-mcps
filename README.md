@@ -1,50 +1,79 @@
 # Secret Agent Browser MCPs
 
-A collection of adapted MCP tools for popular stealth-automation browsers, through the Playwright MCP contract.
+Browser automation over MCP, with a Claude Code marketplace and a separate installer for other clients. Choose a browser engine, then manage settings through the native plugin UI or the `sabm` terminal menu.
 
-Derived from [swimmwatch/cloakbrowser-mcp](https://github.com/swimmwatch/cloakbrowser-mcp) (MIT): the bridge, its CLI, packaging and the [`docs/`](docs/) tree are upstream's. This repository adapts them into a Claude Code plugin marketplace and adds a complete, proper stealth implementation for agentic harnesses and tasks. Full attribution is in [NOTICE](NOTICE).
+## Quick start
 
-## Install
+| Client                   | Install path                                                                | Where to configure it                                                                       |
+| ------------------------ | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| **Claude Code**          | [Native marketplace](#claude-code)                                          | `/plugin` → Configure                                                                       |
+| **Antigravity or Codex** | [npm installer](#antigravity-codex-and-opencode)                            | `sabm tui` or `sabm configure`                                                              |
+| **OpenCode**             | [npm installer](installer/README.md#choose-a-client) on supported platforms | `sabm tui` or `sabm configure`; this installer currently refuses OpenCode writes on Windows |
+| **OpenClaw or Hermes**   | Listed for discovery; no automated config writer                            | See the [support table](installer/README.md#choose-a-client)                                |
 
-This repository is a Claude Code plugin marketplace named `cloakbrowser-mcp`. The marketplace name and both plugin ids keep their existing values, so installed configurations, tool prefixes and data directories stay where they are.
+### Claude Code
 
-```bash
+In a Claude Code session, add the marketplace, then install **one** of the two plugins shown here:
+
+```text
 /plugin marketplace add FiredMosquito831/secret-agent-browser-mcps
-/plugin install cloakbrowser@cloakbrowser-mcp   # universal broker, default
-/plugin install camoufox@cloakbrowser-mcp       # fixed Camoufox engine
 ```
 
-Install one path per engine. Plugin settings are per plugin and are not carried across; a Kameleo per-engine plugin is not shipped. See the [cloakbrowser](plugins/cloakbrowser/README.md) and [camoufox](plugins/camoufox/README.md) plugin READMEs. For the upstream bridge's npm, Docker and Streamable HTTP installation, see [Getting started](docs/getting-started.md) and [Docker](docs/docker.md).
+- Selectable engine: `/plugin install cloakbrowser@cloakbrowser-mcp`
+- Dedicated Camoufox: `/plugin install camoufox@cloakbrowser-mcp`
 
-## Per-harness installation
+Configure the plugin with `/plugin`, then run `/reload-plugins`. The marketplace is named `cloakbrowser-mcp`; existing marketplace and plugin IDs have not changed. Update the native plugins through the marketplace, not through `sabm`.
 
-Reserved for the installer CLI: a later release will generate each harness's configuration from the CLI's own help, so the snippets cannot drift from the tool. No harness-specific configuration is duplicated here.
+### Antigravity, Codex and OpenCode
+
+Requires Node.js 22.13 or newer. These commands work in Windows Command Prompt, PowerShell, and POSIX shells when Node and npm are on `PATH`:
+
+```sh
+npm install -g secret-agent-browser-mcps
+sabm tui
+```
+
+Choose a client, select or create an entry, and choose **Install (dry run)** to review the plan. To open the same menu without a global install:
+
+```sh
+npx --yes --package=secret-agent-browser-mcps@latest sabm tui
+```
+
+Prefer direct commands? For a new Antigravity Camoufox entry, preview it first:
+
+```sh
+sabm install antigravity --engine camoufox --name camoufox --scope user --dry-run
+```
+
+See the [installer guide](installer/README.md) for installing the entry, configuring it, building from a checkout, using Windows CMD, and [updating an existing runtime](installer/README.md#updating-an-existing-shim-entry). **An npm update alone does not upgrade a runtime already selected by a shim.** An existing entry on a different path is not silently replaced.
+
+This collection is derived from [swimmwatch/cloakbrowser-mcp](https://github.com/swimmwatch/cloakbrowser-mcp) (MIT). The bridge and its npm, Docker, and HTTP instructions are separate from this installer. See [NOTICE](NOTICE) for attribution and [upstream getting started](docs/getting-started.md) for the bridge itself.
 
 ## Plugins
 
-| Plugin | Engine | What it adds |
-|---|---|---|
-| `cloakbrowser` | selectable: `cloak` (default), `playwright`, `camoufox`, `camoufox-native`, `kameleo` | the 77-tool CloakBrowser surface, a manifest-driven broker, and every engine setting |
-| `camoufox` | fixed `camoufox` (stealth Firefox) | only the settings that engine honours; 70 tools at the full profile (the default), 27 at portable; provisions its own Python runtime |
+| Plugin         | Engine                                                                                | What it adds                                                                                                                         |
+| -------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `cloakbrowser` | selectable: `cloak` (default), `playwright`, `camoufox`, `camoufox-native`, `kameleo` | the 77-tool CloakBrowser surface, a manifest-driven broker, and every engine setting                                                 |
+| `camoufox`     | fixed `camoufox` (stealth Firefox)                                                    | only the settings that engine honours; 70 tools at the full profile (the default), 27 at portable; provisions its own Python runtime |
 
 ## What this repository adds
 
 - **One broker, five engines.** `cloak` (CloakBrowser Chromium), `playwright` (stock Chromium), `camoufox` (stealth Firefox through a pinned wrapper), `camoufox-native` (the native PyPI server) and `kameleo` (CDP attach, live-unverified), selected through a manifest-driven registry.
 - **A stable tool surface.** Microsoft's Playwright MCP contract with `portable` and `full` profiles, seven tool-group switches and `disabled_tools`: 77 tools at `full` for the universal plugin, 70 for the Camoufox plugin, 27 at `portable` for both.
-- **Session-safe profiles.** Per-account, workspace, isolated, copy, copy-keep and session modes; lock preflights, one-seat CloakBrowser gating, copies that never lose data, lazy profile lifetime and a tool-list cache that keeps a cold start usable.
+- **Profile modes.** Choose shared, workspace, isolated, copy, copy-keep, or session behavior. Browser locks govern use of the base profile; changes made in disposable copies are not written back. CloakBrowser’s free tier still allows one browser at a time.
 - **No manual browser dependencies.** The first start provisions the pinned npm runtime, checksum-verified `uv`, a managed CPython and the engine venvs under plugin data. The CloakBrowser Chromium binary downloads to `~/.cloakbrowser` on first use.
 - **Camoufox corrections.** An always-on overlay restores the ten search engines the pinned build carries and adds Yahoo and Brave as policy-only engines (Google the default, UI editable); saved logins and full autofill (form history, addresses, credit cards) are on by default (`password_manager` can be turned off), device identity can be pinned to a profile, and the heartbeat is configurable. The broker also recovers from a dead backend with one bounded restart.
 - **Weekly upstream sync** with pin guards and a handled-conflict flow, documented in [scripts/upstream-sync/README.md](scripts/upstream-sync/README.md).
 
 ## Where the browsers come from
 
-| Engine | Source | Credit and licence |
-|---|---|---|
-| `cloak` | [CloakBrowser](https://github.com/CloakHQ/CloakBrowser) stealth-patched Chromium | Proprietary binary. The v146 build is free; more than one concurrent session needs a vendor licence. |
-| `playwright` | Stock Playwright Chromium, driven by [Playwright MCP](https://github.com/microsoft/playwright-mcp) | Tool names and schemas are Microsoft's; parity is structural, not a reimplementation. |
-| `camoufox` | [Camoufox](https://github.com/camoufox-org/camoufox) stealth Firefox, driven by the pinned [camoufox-playwright-mcp](https://pypi.org/project/camoufox-playwright-mcp/) 0.1.5 wrapper | The wrapper is fetched from PyPI at first start and is never bundled here. |
-| `camoufox-native` | [mcp-camoufox](https://pypi.org/project/mcp-camoufox/) 0.4.5 from PyPI | FSL-1.1-MIT (source-available, not OSI-approved); fetched at first start and never bundled. The npm package of the same name is a different project. |
-| `kameleo` | [Kameleo](https://kameleo.io/downloads) desktop app over a local CDP endpoint | Proprietary and user-installed; the attach path is live-unverified and no stealth claim is made for it. |
+| Engine            | Source                                                                                                                                                                                | Credit and licence                                                                                                                                   |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cloak`           | [CloakBrowser](https://github.com/CloakHQ/CloakBrowser) stealth-patched Chromium                                                                                                      | Proprietary binary. The v146 build is free; more than one concurrent session needs a vendor licence.                                                 |
+| `playwright`      | Stock Playwright Chromium, driven by [Playwright MCP](https://github.com/microsoft/playwright-mcp)                                                                                    | Tool names and schemas are Microsoft's; parity is structural, not a reimplementation.                                                                |
+| `camoufox`        | [Camoufox](https://github.com/camoufox-org/camoufox) stealth Firefox, driven by the pinned [camoufox-playwright-mcp](https://pypi.org/project/camoufox-playwright-mcp/) 0.1.5 wrapper | The wrapper is fetched from PyPI at first start and is never bundled here.                                                                           |
+| `camoufox-native` | [mcp-camoufox](https://pypi.org/project/mcp-camoufox/) 0.4.5 from PyPI                                                                                                                | FSL-1.1-MIT (source-available, not OSI-approved); fetched at first start and never bundled. The npm package of the same name is a different project. |
+| `kameleo`         | [Kameleo](https://kameleo.io/downloads) desktop app over a local CDP endpoint                                                                                                         | Proprietary and user-installed; the attach path is live-unverified and no stealth claim is made for it.                                              |
 
 The bridge these plugins drive is [swimmwatch/cloakbrowser-mcp](https://github.com/swimmwatch/cloakbrowser-mcp) (MIT), which starts upstream `@playwright/mcp` and points it at the selected browser. This repository is an adapted collection, not a new upstream: the marketplace, plugins and broker are this project's work.
 
