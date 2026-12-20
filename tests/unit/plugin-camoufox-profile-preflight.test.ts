@@ -1001,6 +1001,7 @@ function createLockPlugin(root: string): string {
     'ping-timeout.mjs',
     'profile.mjs',
     'provision.mjs',
+    'reap.mjs',
     'settings-precedence.mjs',
     'surface.mjs',
     'tool-cache.mjs',
