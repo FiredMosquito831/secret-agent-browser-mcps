@@ -464,6 +464,25 @@ jobs:
         with:
           sarif_file: trivy-results.sarif
 
+  release-parity:
+    name: Release parity guard
+    runs-on: ubuntu-latest
+    needs: node-versions
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ needs.node-versions.outputs.minimum_node }}
+          package-manager-cache: false
+      - name: Build installer bundle for the parity guard
+        run: node installer/scripts/build-installer.mjs
+      - name: Check plugin runtime and installer release parity
+        run: node installer/scripts/check-release-parity.mjs
+
   required-ci:
     name: required-ci
     if: ${{ always() }}
@@ -474,6 +493,7 @@ jobs:
       - functional
       - docs
       - docker
+      - release-parity
       - test-report
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -483,7 +503,7 @@ jobs:
           NEEDS_JSON: ${{ toJSON(needs) }}
         run: |
           node <<'EOF'
-          const requiredJobs = ['npm-audit', 'quality', 'e2e', 'functional', 'docs', 'docker', 'test-report'];
+          const requiredJobs = ['npm-audit', 'quality', 'e2e', 'functional', 'docs', 'docker', 'release-parity', 'test-report'];
           const needs = JSON.parse(process.env.NEEDS_JSON);
           const failedJobs = requiredJobs
             .filter((jobName) => needs[jobName]?.result !== 'success')

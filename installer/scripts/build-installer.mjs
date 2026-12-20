@@ -75,6 +75,7 @@ async function main() {
       await cp(source, join(binDir, name));
     }
     await cp(join(ROOT, 'src', 'shim-runtime.mjs'), join(binDir, 'shim-runtime.mjs'));
+    await cp(join(ROOT, 'src', 'auto-update.mjs'), join(binDir, 'auto-update.mjs'));
     await cp(join(ROOT, 'vendor'), join(binDir, 'vendor'), { recursive: true });
     const bundle = {
       schema: 'sabm-bundle/1',
@@ -106,6 +107,12 @@ async function main() {
   }
   const shim = await readFile(join(DIST, 'bin', 'run.mjs'), 'utf8');
   if (!shim.startsWith('#!/usr/bin/env node\n')) throw new Error('dist/bin/run.mjs lost its node shebang');
+  for (const name of ['shim-runtime.mjs', 'auto-update.mjs', 'envelope.mjs']) {
+    const built = await readFile(join(DIST, 'bin', name), 'utf8');
+    const source = await readFile(join(ROOT, 'src', name), 'utf8');
+    if (built !== source)
+      throw new Error(`dist/bin/${name} is stale; rerun npm --prefix installer run build`);
+  }
   process.stdout.write(
     `installer build --check: ok (${Object.keys(bundle.files).length} engine files, ${Object.keys(canonical).length} vendored core files byte-identical)\n`,
   );

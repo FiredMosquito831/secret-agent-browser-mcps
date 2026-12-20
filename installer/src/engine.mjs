@@ -13,7 +13,7 @@ export const CURRENT_SCHEMA = 'sabm-current/1';
 export const MANIFEST_SCHEMA = 'sabm-manifest/1';
 export const INSTALLER_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const DEFAULT_FROM = resolve(INSTALLER_ROOT, '..', 'plugins', 'cloakbrowser');
-const SHIM_SOURCES = ['run.mjs', 'shim-runtime.mjs', 'envelope.mjs', 'vendor'];
+const SHIM_SOURCES = ['run.mjs', 'shim-runtime.mjs', 'auto-update.mjs', 'envelope.mjs', 'vendor'];
 
 export function sha256(bytes) {
   return createHash('sha256').update(bytes).digest('hex');
@@ -148,6 +148,7 @@ export async function materialise({ dataRoot, bundle, hooks = {} }) {
       const fallback = {
         'run.mjs': join(INSTALLER_ROOT, 'src', 'bin', 'run.mjs'),
         'shim-runtime.mjs': join(INSTALLER_ROOT, 'src', 'shim-runtime.mjs'),
+        'auto-update.mjs': join(INSTALLER_ROOT, 'src', 'auto-update.mjs'),
         'envelope.mjs': join(INSTALLER_ROOT, 'src', 'envelope.mjs'),
         vendor: join(INSTALLER_ROOT, 'vendor'),
       };

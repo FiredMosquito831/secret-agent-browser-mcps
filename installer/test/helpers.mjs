@@ -85,6 +85,9 @@ export function envForHome(tree, extra = {}) {
     OPENCLAW_HOME: join(tree.home, '.openclaw'),
     OPENCLAW_STATE_DIR: join(tree.home, '.openclaw', 'state'),
     OPENCLAW_CONFIG_PATH: join(tree.home, '.openclaw', 'openclaw.json'),
+    // Tests never reach the real npm registry: the shim's auto-update is off
+    // unless a test explicitly enables it against its own local registry.
+    STEALTH_AUTO_UPDATE: '0',
     STEALTH_DATA_DIR: tree.envRoot,
     ...extra,
   };
