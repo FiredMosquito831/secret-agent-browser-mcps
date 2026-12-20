@@ -68,7 +68,8 @@ export async function treeEngineId(treeDir) {
   return null;
 }
 
-export async function loadBundle(options = {}, context = {}) {  const from = options.from ? resolve(context.cwd ?? process.cwd(), options.from) : null;
+export async function loadBundle(options = {}, context = {}) {
+  const from = options.from ? resolve(context.cwd ?? process.cwd(), options.from) : null;
   if (from) {
     const manifest = JSON.parse(await readFile(join(from, '.claude-plugin', 'plugin.json'), 'utf8'));
     return {

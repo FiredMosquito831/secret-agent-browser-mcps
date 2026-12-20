@@ -338,10 +338,7 @@ describe('ladder, settings_level and reporting', () => {
     expect(sessionWins.env.STEALTH_ENGINE).toBe('playwright');
     // A well-formed id that matches no manifest passes through so the engine
     // loader reports it loudly; a malformed value is skipped with its reason.
-    const unknownId = resolve(
-      { STEALTH_DATA_DIR: dir, STEALTH_ENGINE: 'made-up-engine' },
-      dir,
-    );
+    const unknownId = resolve({ STEALTH_DATA_DIR: dir, STEALTH_ENGINE: 'made-up-engine' }, dir);
     expect(unknownId.report.browser_engine.value).toBe('made-up-engine');
     const malformed = resolve({ STEALTH_DATA_DIR: dir, STEALTH_ENGINE: 'Bad Engine!' }, dir);
     // The malformed session value is skipped with its reason and the ladder

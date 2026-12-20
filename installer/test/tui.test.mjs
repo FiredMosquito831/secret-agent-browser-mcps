@@ -50,8 +50,16 @@ function createTerminal(rows, cols) {
         } else if (rest.startsWith('\x1b[0m')) {
           reverse = false;
           index += 3;
-        } else if (rest.startsWith('\x1b[?1049h') || rest.startsWith('\x1b[?1049l') || rest.startsWith('\x1b[?25l') || rest.startsWith('\x1b[?25h')) {
-          index += rest.indexOf('h') !== -1 && rest.indexOf('h') < rest.indexOf('l') ? rest.indexOf('h') : rest.indexOf('l');
+        } else if (
+          rest.startsWith('\x1b[?1049h') ||
+          rest.startsWith('\x1b[?1049l') ||
+          rest.startsWith('\x1b[?25l') ||
+          rest.startsWith('\x1b[?25h')
+        ) {
+          index +=
+            rest.indexOf('h') !== -1 && rest.indexOf('h') < rest.indexOf('l')
+              ? rest.indexOf('h')
+              : rest.indexOf('l');
         } else {
           index += 1;
         }
@@ -71,9 +79,20 @@ function createTerminal(rows, cols) {
   }
   return {
     write,
-    lines: () => cells.map((line) => line.map((cell) => cell.ch).join('').trimEnd()),
-    highlighted: () => cells.map((line, index) => (line.some((cell) => cell.rev) ? index : -1)).filter((index) => index >= 0),
-    rowText: (index) => cells[index].map((cell) => cell.ch).join('').trimEnd(),
+    lines: () =>
+      cells.map((line) =>
+        line
+          .map((cell) => cell.ch)
+          .join('')
+          .trimEnd(),
+      ),
+    highlighted: () =>
+      cells.map((line, index) => (line.some((cell) => cell.rev) ? index : -1)).filter((index) => index >= 0),
+    rowText: (index) =>
+      cells[index]
+        .map((cell) => cell.ch)
+        .join('')
+        .trimEnd(),
   };
 }
 
@@ -322,7 +341,11 @@ test('rendering: a fake terminal buffer receives the ANSI frame and shows the hi
   assert.match(lines[1], /Choose a harness/);
   assert.match(lines[3], /Claude Code/);
   assert.match(lines[4], /Codex/);
-  assert.deepEqual(terminal.highlighted(), [0, 4, 23], 'title bar, selected row and footer are reverse video');
+  assert.deepEqual(
+    terminal.highlighted(),
+    [0, 4, 23],
+    'title bar, selected row and footer are reverse video',
+  );
   assert.match(terminal.rowText(4), /Codex \(codex\) · toml · user, project/);
 });
 
@@ -346,12 +369,25 @@ test('driver: actions call the injected commands and show their envelope in a sc
       ok: true,
       command: 'configure',
       settings: [
-        { key: 'headless', value: false, source: 'plugin.json', note: 'default', type: 'boolean', options: [] },
+        {
+          key: 'headless',
+          value: false,
+          source: 'plugin.json',
+          note: 'default',
+          type: 'boolean',
+          options: [],
+        },
         { key: 'browser_engine', value: 'cloak', source: 'entry environment (STEALTH_ENGINE)' },
       ],
     },
     doctor: {
-      payload: { schema: 'sabm/1', ok: true, command: 'doctor', checks: [{ name: 'schema', status: 'ok' }], writes: [] },
+      payload: {
+        schema: 'sabm/1',
+        ok: true,
+        command: 'doctor',
+        checks: [{ name: 'schema', status: 'ok' }],
+        writes: [],
+      },
       hasError: false,
     },
   };
@@ -484,7 +520,10 @@ test('decodeKey maps readline keypress objects to menu keys', () => {
   assert.deepEqual(decodeKey('q', { name: 'q', sequence: 'q' }), k({ name: 'char', ch: 'q' }));
   assert.deepEqual(decodeKey('\x1b[5~', { name: 'pageup', sequence: '\x1b[5~' }), k({ name: 'pageup' }));
   assert.deepEqual(decodeKey('\x1b[6~', { name: 'pagedown', sequence: '\x1b[6~' }), k({ name: 'pagedown' }));
-  assert.deepEqual(decodeKey('\x1b[Z', { name: 'tab', shift: true, sequence: '\x1b[Z' }), k({ name: 'other' }));
+  assert.deepEqual(
+    decodeKey('\x1b[Z', { name: 'tab', shift: true, sequence: '\x1b[Z' }),
+    k({ name: 'other' }),
+  );
 });
 
 test('runTui drives an injected TTY stream with real keypress sequences and restores the terminal', async () => {
@@ -506,7 +545,11 @@ test('runTui drives an injected TTY stream with real keypress sequences and rest
     },
   };
   const state = baseState();
-  const running = runTui({ context: { env: {}, cwd: process.cwd(), homedir: '' }, io: { stdin, stdout }, state });
+  const running = runTui({
+    context: { env: {}, cwd: process.cwd(), homedir: '' },
+    io: { stdin, stdout },
+    state,
+  });
   await new Promise((resolve) => setTimeout(resolve, 20));
   stdin.write('\x1b[B'); // down: Codex
   await new Promise((resolve) => setTimeout(resolve, 20));

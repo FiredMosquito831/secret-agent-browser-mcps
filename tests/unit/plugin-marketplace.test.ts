@@ -221,7 +221,7 @@ describe('marketplace integrity', () => {
       'playwright',
     ]);
     expect(plugin.userConfig.browser_engine.default).toBe('cloak');
-    expect(plugin.userConfig.tool_profile.default).toBe('default');
+    expect(plugin.userConfig.tool_profile.default).toBe('full');
     expect(plugin.userConfig.headless.default).toBe(false);
     for (const name of [
       'tools_vision',
@@ -255,7 +255,19 @@ describe('marketplace integrity', () => {
       expect(Object.hasOwn(plugin.userConfig, forbidden)).toBe(false);
     }
     expect(plugin.userConfig.tool_profile.options).toEqual(['default', 'portable', 'full']);
-    expect(plugin.userConfig.tool_profile.default).toBe('default');
+    expect(plugin.userConfig.tool_profile.default).toBe('full');
+  });
+
+  it('ships the reference configuration as the defaults in both plugins (2.28.0)', () => {
+    for (const name of ['cloakbrowser', 'camoufox']) {
+      const plugin = readPlugin(name);
+      expect(plugin.userConfig.password_manager.default, `${name} password_manager`).toBe(true);
+      expect(plugin.userConfig.tool_profile.default, `${name} tool_profile`).toBe('full');
+      expect(plugin.userConfig.ping_timeout_ms.default, `${name} ping_timeout_ms`).toBe(99999999);
+      expect(plugin.userConfig.profile_isolation.default, `${name} profile_isolation`).toBe('shared');
+      expect(plugin.userConfig.on_locked.default, `${name} on_locked`).toBe('copy');
+      expect(plugin.userConfig.copy_contents.default, `${name} copy_contents`).toBe('identity');
+    }
   });
 
   it('ships only the Camoufox engine manifest plus the shared profiles document', () => {

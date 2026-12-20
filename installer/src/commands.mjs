@@ -806,7 +806,11 @@ export async function configureResult(options, context) {
   let managedEntryEnv = null;
   if (harness) {
     try {
-      const previewTarget = await resolveTarget(harness, { scope: options.scope ?? 'user', project }, context);
+      const previewTarget = await resolveTarget(
+        harness,
+        { scope: options.scope ?? 'user', project },
+        context,
+      );
       if (!previewTarget.refused) {
         const previewState = await inspectConfig(previewTarget, name, root.path);
         if (previewState.status === 'present-ours') managedEntryEnv = entryEnvironment(previewState.entry);
@@ -1144,7 +1148,9 @@ export async function doctorResult(options, context) {
   // Q12 (#72): a --from-installed tree stays a skip (no bundle hashes exist to
   // verify it against), but the check names the reason and the engine the
   // installed tree represents, so it is never silently green.
-  const installedEngine = current ? await treeEngineId(join(root.path, 'engine', current.pluginVersion)) : null;
+  const installedEngine = current
+    ? await treeEngineId(join(root.path, 'engine', current.pluginVersion))
+    : null;
   checks.push({
     name: 'engine-tree',
     status: !verification || verification.total === 0 ? 'skip' : verification.ok ? 'ok' : 'error',

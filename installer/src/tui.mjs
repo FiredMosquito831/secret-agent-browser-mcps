@@ -66,7 +66,13 @@ export async function loadManifestEntries(context) {
 function harnessRows() {
   return HARNESS_IDS.map((id) => {
     const info = HARNESS_INFO[id];
-    return { id, label: info.label, scopes: [...info.scopes], format: info.format, managed: Boolean(info.managed) };
+    return {
+      id,
+      label: info.label,
+      scopes: [...info.scopes],
+      format: info.format,
+      managed: Boolean(info.managed),
+    };
   });
 }
 
@@ -122,7 +128,13 @@ export function entryOptions(state, harnessId) {
     });
   }
   for (const scope of harness.scopes) {
-    options.push({ scope, name: null, existing: false, custom: true, label: `new ${scope} entry · custom name…` });
+    options.push({
+      scope,
+      name: null,
+      existing: false,
+      custom: true,
+      label: `new ${scope} entry · custom name…`,
+    });
   }
   return options;
 }
@@ -166,7 +178,13 @@ function backFromResult(state) {
         purpose: 'settings',
         label: 'Loading settings',
         title: `configure --show · ${state.harness} · ${state.name}`,
-        options: { dataRoot: undefined, from: undefined, harness: state.harness, entry: state.name, show: true },
+        options: {
+          dataRoot: undefined,
+          from: undefined,
+          harness: state.harness,
+          entry: state.name,
+          show: true,
+        },
       },
     );
   }
@@ -250,8 +268,10 @@ function handleKey(state, key) {
   const back = key.name === 'escape' || (key.name === 'char' && key.ch === 'q');
   switch (cleared.screen) {
     case 'harness': {
-      if (key.name === 'up') return { ...cleared, harnessIndex: move(cleared.harnessIndex, -1, cleared.harnesses.length) };
-      if (key.name === 'down') return { ...cleared, harnessIndex: move(cleared.harnessIndex, 1, cleared.harnesses.length) };
+      if (key.name === 'up')
+        return { ...cleared, harnessIndex: move(cleared.harnessIndex, -1, cleared.harnesses.length) };
+      if (key.name === 'down')
+        return { ...cleared, harnessIndex: move(cleared.harnessIndex, 1, cleared.harnesses.length) };
       if (key.name === 'enter') {
         const harness = cleared.harnesses[cleared.harnessIndex];
         if (!harness) return cleared;
@@ -262,8 +282,10 @@ function handleKey(state, key) {
       return cleared;
     }
     case 'entry': {
-      if (key.name === 'up') return { ...cleared, entryIndex: move(cleared.entryIndex, -1, cleared.entries.length) };
-      if (key.name === 'down') return { ...cleared, entryIndex: move(cleared.entryIndex, 1, cleared.entries.length) };
+      if (key.name === 'up')
+        return { ...cleared, entryIndex: move(cleared.entryIndex, -1, cleared.entries.length) };
+      if (key.name === 'down')
+        return { ...cleared, entryIndex: move(cleared.entryIndex, 1, cleared.entries.length) };
       if (back) return { ...cleared, screen: 'harness' };
       if (key.name === 'enter') {
         const option = cleared.entries[cleared.entryIndex];
@@ -272,7 +294,12 @@ function handleKey(state, key) {
           return {
             ...cleared,
             screen: 'input',
-            input: { purpose: 'entry-name', scope: option.scope, text: '', title: `Entry name for ${cleared.harness} (${option.scope})` },
+            input: {
+              purpose: 'entry-name',
+              scope: option.scope,
+              text: '',
+              title: `Entry name for ${cleared.harness} (${option.scope})`,
+            },
           };
         }
         return {
@@ -286,9 +313,17 @@ function handleKey(state, key) {
       return cleared;
     }
     case 'actions': {
-      if (key.name === 'up') return { ...cleared, actionsIndex: move(cleared.actionsIndex, -1, ACTIONS.length) };
-      if (key.name === 'down') return { ...cleared, actionsIndex: move(cleared.actionsIndex, 1, ACTIONS.length) };
-      if (back) return { ...cleared, screen: 'entry', entries: entryOptions(cleared, cleared.harness), entryIndex: 0 };
+      if (key.name === 'up')
+        return { ...cleared, actionsIndex: move(cleared.actionsIndex, -1, ACTIONS.length) };
+      if (key.name === 'down')
+        return { ...cleared, actionsIndex: move(cleared.actionsIndex, 1, ACTIONS.length) };
+      if (back)
+        return {
+          ...cleared,
+          screen: 'entry',
+          entries: entryOptions(cleared, cleared.harness),
+          entryIndex: 0,
+        };
       if (key.name !== 'enter') return cleared;
       const action = ACTIONS[cleared.actionsIndex];
       if (!action) return cleared;
@@ -346,7 +381,13 @@ function handleKey(state, key) {
             purpose: 'settings',
             label: 'Loading settings',
             title: `configure --show · ${cleared.harness} · ${cleared.name}`,
-            options: { dataRoot: undefined, from: undefined, harness: cleared.harness, entry: cleared.name, show: true },
+            options: {
+              dataRoot: undefined,
+              from: undefined,
+              harness: cleared.harness,
+              entry: cleared.name,
+              show: true,
+            },
           });
         case 'doctor-static':
           return runEffect(cleared, {
@@ -387,7 +428,13 @@ function handleKey(state, key) {
             label: 'Listing',
             title: `list · ${cleared.harness}`,
             returnTo: 'actions',
-            options: { dataRoot: undefined, from: undefined, json: true, harness: [cleared.harness], name: cleared.name },
+            options: {
+              dataRoot: undefined,
+              from: undefined,
+              json: true,
+              harness: [cleared.harness],
+              name: cleared.name,
+            },
           });
         case 'update':
           return runEffect(cleared, {
@@ -395,10 +442,22 @@ function handleKey(state, key) {
             label: 'Updating the engine tree',
             title: 'update',
             returnTo: 'actions',
-            options: { dataRoot: undefined, from: undefined, json: true, harness: null, keep: 2, dryRun: false },
+            options: {
+              dataRoot: undefined,
+              from: undefined,
+              json: true,
+              harness: null,
+              keep: 2,
+              dryRun: false,
+            },
           });
         case 'back-entries':
-          return { ...cleared, screen: 'entry', entries: entryOptions(cleared, cleared.harness), entryIndex: 0 };
+          return {
+            ...cleared,
+            screen: 'entry',
+            entries: entryOptions(cleared, cleared.harness),
+            entryIndex: 0,
+          };
         case 'back-harnesses':
           return { ...cleared, screen: 'harness' };
         default:
@@ -406,8 +465,10 @@ function handleKey(state, key) {
       }
     }
     case 'engine': {
-      if (key.name === 'up') return { ...cleared, engineIndex: move(cleared.engineIndex, -1, cleared.engines.length) };
-      if (key.name === 'down') return { ...cleared, engineIndex: move(cleared.engineIndex, 1, cleared.engines.length) };
+      if (key.name === 'up')
+        return { ...cleared, engineIndex: move(cleared.engineIndex, -1, cleared.engines.length) };
+      if (key.name === 'down')
+        return { ...cleared, engineIndex: move(cleared.engineIndex, 1, cleared.engines.length) };
       if (back) return { ...cleared, screen: 'actions' };
       if (key.name === 'enter') {
         const engine = cleared.engines[cleared.engineIndex];
@@ -618,11 +679,13 @@ function header(state) {
 }
 
 function footer(state) {
-  if (state.screen === 'input') return 'Type a value · Enter confirm · Esc cancel · Backspace delete · Ctrl+C quit';
+  if (state.screen === 'input')
+    return 'Type a value · Enter confirm · Esc cancel · Backspace delete · Ctrl+C quit';
   if (state.screen === 'result') return '↑/↓ scroll · PgUp/PgDn page · Enter/Esc/q back · Ctrl+C quit';
   if (state.screen === 'harness') return '↑/↓ move · Enter select · q/Esc quit';
   if (state.screen === 'engine') return '↑/↓ move · Enter select · Esc/q back · Ctrl+C quit';
-  if (state.screen === 'settings') return '↑/↓ move · Enter select (level row cycles the write level) · Esc/q back · Ctrl+C quit';
+  if (state.screen === 'settings')
+    return '↑/↓ move · Enter select (level row cycles the write level) · Esc/q back · Ctrl+C quit';
   if (state.screen === 'setting') return '↑/↓ move · Enter select · Esc/q back · Ctrl+C quit';
   return '↑/↓ move · Enter select · Esc/q back · Ctrl+C quit';
 }
@@ -672,12 +735,7 @@ function bodyLines(state, height, cols) {
       return menuLines(rows, state.settingsIndex, height, cols);
     }
     case 'setting':
-      return menuLines(
-        ['Set value…', 'Unset at this level', 'Back'],
-        state.inputRow ?? 0,
-        height,
-        cols,
-      );
+      return menuLines(['Set value…', 'Unset at this level', 'Back'], state.inputRow ?? 0, height, cols);
     case 'input': {
       const text = state.input?.text ?? '';
       const rows = [`> ${text}_`];
@@ -705,7 +763,9 @@ export function renderLines(state, { rows = 24, cols = 80 } = {}) {
   const height = Math.max(1, rows);
   const width = Math.max(10, cols);
   const lines = [];
-  lines.push(`${REVERSE}${pad(`secret-agent-browser-mcps ${state.busy ? `— ${state.busy}…` : '— interactive menu'}`, width)}${RESET}`);
+  lines.push(
+    `${REVERSE}${pad(`secret-agent-browser-mcps ${state.busy ? `— ${state.busy}…` : '— interactive menu'}`, width)}${RESET}`,
+  );
   if (lines.length < height) lines.push(pad(header(state), width));
   if (lines.length < height) lines.push('─'.repeat(width));
   const bodyHeight = Math.max(1, height - 5);
@@ -793,17 +853,24 @@ export function createDriver({
     let event;
     try {
       const raw = await invokeCommand(effect, context);
-      const payload = effect.command === 'doctor' ? raw?.payload ?? raw : raw;
+      const payload = effect.command === 'doctor' ? (raw?.payload ?? raw) : raw;
       event = { type: 'data', kind: effect.purpose === 'settings' ? 'settings' : 'result', effect, payload };
     } catch (error) {
-      event = { type: 'data', kind: 'result', effect, payload: errorEnvelope(error, effect.command), failed: true };
+      event = {
+        type: 'data',
+        kind: 'result',
+        effect,
+        payload: errorEnvelope(error, effect.command),
+        failed: true,
+      };
     }
     current = { ...current, busy: null, effect: null };
     if (closed) return;
     current = reduce(current, event);
     if (['install', 'uninstall', 'update'].includes(effect.command)) {
       const entries = await loadEntries();
-      if (Array.isArray(entries) && !closed) current = reduce(current, { type: 'data', kind: 'manifest', entries });
+      if (Array.isArray(entries) && !closed)
+        current = reduce(current, { type: 'data', kind: 'manifest', entries });
     }
     busy = false;
   }

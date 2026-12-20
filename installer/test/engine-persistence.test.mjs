@@ -455,9 +455,7 @@ test('doctor resolves the entry name from manifest.json entries, and --name over
     tree,
   );
   assert.equal(override.code, 0, override.out);
-  const overridden = override.jsonLines[0].checks.find(
-    (check) => check.name === 'entry antigravity (user)',
-  );
+  const overridden = override.jsonLines[0].checks.find((check) => check.name === 'entry antigravity (user)');
   assert.equal(overridden.status, 'warning');
   assert.equal(overridden.details.entry, 'cloakbrowser');
   assert.equal(overridden.details.entrySource, 'name option');
@@ -495,16 +493,7 @@ test('doctor --static against a --from tree stays skip and names the reason and 
   );
   assert.equal(installed.code, 0, installed.out);
   const result = await invoke(
-    [
-      'doctor',
-      'antigravity',
-      '--static',
-      '--json',
-      '--from',
-      CAMOUFOX_FROM,
-      '--data-root',
-      tree.dataRoot,
-    ],
+    ['doctor', 'antigravity', '--static', '--json', '--from', CAMOUFOX_FROM, '--data-root', tree.dataRoot],
     tree,
   );
   assert.equal(result.code, 0, result.out);
@@ -518,17 +507,7 @@ test('doctor --static against a --from tree stays skip and names the reason and 
 test('doctor --start handshakes the entry recorded in manifest.json', async () => {
   const tree = await makeTree('codex', 'user');
   const installed = await invoke(
-    [
-      'install',
-      'codex',
-      '--name',
-      'custom',
-      '--from',
-      SCHEMA_FROM,
-      '--data-root',
-      tree.dataRoot,
-      '--json',
-    ],
+    ['install', 'codex', '--name', 'custom', '--from', SCHEMA_FROM, '--data-root', tree.dataRoot, '--json'],
     tree,
   );
   assert.equal(installed.code, 0, installed.out);
@@ -566,12 +545,7 @@ process.stdin.on('end', () => process.exit(0));
     { env: { STEALTH_DATA_DIR: tree.dataRoot } },
   );
   assert.equal(result.code, 0, result.out);
-  assert.deepEqual(JSON.parse(await readFile(seen, 'utf8')), [
-    '--harness',
-    'codex',
-    '--entry',
-    'custom',
-  ]);
+  assert.deepEqual(JSON.parse(await readFile(seen, 'utf8')), ['--harness', 'codex', '--entry', 'custom']);
   // --name still overrides the manifest resolution.
   const overridden = await invoke(
     [
@@ -590,10 +564,5 @@ process.stdin.on('end', () => process.exit(0));
     { env: { STEALTH_DATA_DIR: tree.dataRoot } },
   );
   assert.equal(overridden.code, 0, overridden.out);
-  assert.deepEqual(JSON.parse(await readFile(seen, 'utf8')), [
-    '--harness',
-    'codex',
-    '--entry',
-    'other',
-  ]);
+  assert.deepEqual(JSON.parse(await readFile(seen, 'utf8')), ['--harness', 'codex', '--entry', 'other']);
 });
