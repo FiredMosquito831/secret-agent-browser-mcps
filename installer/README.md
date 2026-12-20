@@ -1,36 +1,96 @@
 # secret-agent-browser-mcps
 
-`secret-agent-browser-mcps` installs, configures and removes stable shim entries for Codex,
-Antigravity and OpenCode. Its published version is declared in `package.json` and printed by
-`sabm --version`. It has its own version line and its own dependency tree; the root
-`package.json` (the upstream bridge) is untouched, and no `workspaces` field is added. Claude Code
-remains print-only (D0): all plugin settings stay under `/plugin` and nothing under `~/.claude` is
-read or written by this CLI.
+Install and manage browser MCP entries using `sabm` (also available as `secret-agent-browser-mcps`). The CLI version, bundled runtime version, and runtime selected by an existing entry are three different things.
 
-Both `secret-agent-browser-mcps` and `sabm` run the same entry file. From a checkout:
+## Choose a client
+
+| Client              | What the installer can do                                                                                                                                                   |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Antigravity         | Write, configure, diagnose and remove managed user or project entries. This is Antigravity, not a Gemini CLI integration.                                                   |
+| Codex               | Write, configure, diagnose and remove managed user or project entries.                                                                                                      |
+| OpenCode            | Manage entries on supported non-Windows platforms. Windows config writes are currently refused.                                                                             |
+| Claude Code         | Print commands only. Use the [native marketplace](https://github.com/FiredMosquito831/secret-agent-browser-mcps#claude-code) and `/plugin` to configure the native plugins. |
+| OpenClaw and Hermes | Visible in discovery; no installer config writer.                                                                                                                           |
+
+## Get the installer
+
+**Prerequisite:** Node.js 22.13 or newer with npm on `PATH`. Use any one of these paths.
+
+### npm global install
 
 ```sh
-npm --prefix installer run build
-node installer/src/cli.mjs install codex --json
-node installer/src/cli.mjs configure codex --set headless=true --level harness --json
-node installer/src/cli.mjs doctor --static --json
-node installer/src/cli.mjs list --json
-node installer/src/cli.mjs doctor codex --start --json
-node installer/src/cli.mjs            # interactive menu on a terminal
+npm install -g secret-agent-browser-mcps@latest
+sabm --version
+sabm tui
 ```
 
-## Phase 1 surface
+### npx, no global install
 
-| Command | Writes | Notes |
-|---|---|---|
-| `install|add <harness>` | engine tree, shim, `current.json`, `manifest.json`, one broker document and the harness entry | `--dry-run` writes nothing; Claude Code prints `claude plugin` commands; `--engine <id>` is persisted as `STEALTH_ENGINE` in the entry env |
-| `uninstall|remove <harness>` | removes only our entry span | `--force` removes only CLI-owned entries, `manifest.json` and tracked engine trees; never user config text |
-| `update [harness]` | new `engine/<version>/`, one `current.json` rename | harness configs never change; `--keep 2` prunes old generations only |
-| `configure <harness>` | one broker document per command | `--set key=value`, `--unset key`, `--level global|harness|entry|project`, `--show`, `--values-stdin`, `--print-env` |
-| `enable|disable <harness>` | our entry span only | Codex `enabled = false`; Antigravity/OpenCode `"disabled": true` |
-| `list` | none | reports install state, engine verification and document states |
-| `doctor` | none | `--static` default; `--start` performs an MCP handshake with no browser; `--era <era>` picks the handshake era for `--start`; `--name <entry>` overrides the manifest-resolved entry |
-| `tui` | same as the action chosen | interactive full-screen menu; a bare `sabm` opens it on a terminal |
+Use `--package` so npm runs the short `sabm` binary from the right package. Put npx flags before `sabm`; put installer flags after it.
+
+```sh
+npx --yes --package=secret-agent-browser-mcps@latest sabm --version
+npx --yes --package=secret-agent-browser-mcps@latest sabm tui
+npx --yes --package=secret-agent-browser-mcps@latest sabm list --json
+```
+
+`npx` can use its package cache. A real `sabm install` still writes an entry and a runtime; the entry starts the local shim, not npx on every launch.
+
+### From the repository
+
+Run these from a writable checkout. `npm ci` installs only the installer's locked dependencies here. For repeatable use, check out the release or commit you want **before** building.
+
+```sh
+git clone https://github.com/FiredMosquito831/secret-agent-browser-mcps.git
+cd secret-agent-browser-mcps
+npm --prefix installer ci
+npm --prefix installer run build
+npm --prefix installer run check
+node installer/src/cli.mjs --version
+node installer/src/cli.mjs tui
+```
+
+### Windows Command Prompt and PowerShell
+
+The commands above use no shell-specific continuations. Quote any path with spaces. If PowerShell blocks the `.ps1` command shim, use its `.cmd` equivalent without changing your execution policy:
+
+```bat
+npm.cmd install -g secret-agent-browser-mcps@latest
+sabm.cmd --version
+sabm.cmd tui
+npx.cmd --yes --package=secret-agent-browser-mcps@latest sabm list --json
+```
+
+## Install and verify an entry
+
+**Interactive:** run `sabm tui`, pick the harness and entry scope, and use **Change engine…** to select the engine for the install plan. Review **Install: dry run (plan only)** before **Install**. Use **Doctor: static checks** to inspect the result. Use the direct commands with `--data-root` for an existing custom root, or set `STEALTH_DATA_DIR` in the terminal before launching the menu. The menu does not infer a root from the entry’s configuration.
+
+**Direct commands:** example for a _new_ user-scope Antigravity entry. For Codex, substitute `codex` for `antigravity`. With npx or a checkout, replace `sabm` with the corresponding invocation above.
+
+```sh
+sabm install antigravity --engine camoufox --name camoufox --scope user --dry-run --json
+sabm install antigravity --engine camoufox --name camoufox --scope user
+sabm configure antigravity --show --level entry --entry camoufox
+sabm doctor antigravity --static --name camoufox
+sabm doctor antigravity --start --era 2026 --name camoufox
+```
+
+For the Codex handshake, omit `--era 2026`. Reconnect the harness after installation. Doctor checks the entry and optionally the MCP handshake; it does not prove that the browser opens or that a profile or the Camoufox overlay is active. Verify those in the client via `browser_engine_status`, `browser_capabilities` and `browser_profiles`, then a normal browser action on a profile intended for that client.
+
+A same-named external entry is refused, not overwritten. Use a distinct test entry name or inspect and migrate the old entry explicitly. `update` rather than `install` is the route for an existing shim entry whose engine version is stale.
+
+## Command reference
+
+| Command | What it does |
+| --- | --- |
+| `install <harness>` (`add`) | Create a managed entry and stage the runtime and shim. `--dry-run` previews without writing. |
+| `uninstall <harness>` (`remove`) | Remove the managed entry and leave profile data in place. `--force` can also remove tracked runtime files. |
+| `update [harness]` | Stage the bundled runtime at the selected data root. Does not rewrite harness configs or profiles. |
+| `configure <harness>` | Show effective settings or set/unset a value at global, harness, entry, or project level. Use `--show`, `--set key=value`, or `--unset key`. |
+| `enable <harness>` / `disable <harness>` | Change the managed entry’s enabled state. |
+| `list` | Inspect paths, entry status, and runtime state. |
+| `doctor [harness]` | Inspect entries with `--static`, or start an MCP handshake with `--start`. |
+| `tui` | Open the interactive menu. Bare `sabm` also opens it in a terminal. |
 
 Exit codes are `usage` 1, `refused` 2 and `verification_failed` 3. Every non-zero exit prints exactly
 one `sabm/1` line with `writes: []`. Success lists real writes as `{path, action, backup}`; no-ops and
@@ -53,16 +113,53 @@ the reason and the installed tree's engine id. Without `--era` the checks and ou
 
 ## Updating an existing shim entry
 
-Installing a newer CLI does not change the engine selected by an existing shim. Installer 1.1.4
-bundles runtime 2.29.0. Use `sabm update --check --data-root <entry-data-root>` to compare the
-selected runtime with the bundle before updating. Update the same data root, then reconnect the
-harness. All shim entries on that root read the same `current.json` on startup, regardless of
-harness. Check other roots separately. `update` does not rewrite harness configuration or profiles;
-it can prune old engine generations, so retain any versions still needed for rollback or open sessions.
+Installing a newer CLI does not change the runtime selected by an existing shim. For an entry on
+its default root, start with a read-only check:
 
-Claude Code’s native plugin uses its own marketplace update path. An entry that points directly to
-a versioned broker file also does not follow the shim pointer. Do not copy a dedicated single-engine
-plugin over a shared universal installer bundle to align versions.
+```sh
+npm install -g secret-agent-browser-mcps@latest
+sabm update --check --json
+```
+
+Compare `current.pluginVersion` (selected) and `available.pluginVersion` (bundled). Continue only
+if the bundle is newer; if the versions already match, there is nothing to apply. Installer 1.1.4
+bundles runtime 2.29.0. Close clients using this root before applying so pruning cannot remove
+an engine generation they still need. Choose a retention count that covers the versions you want
+for rollback (`--keep 10` is an example, not a requirement).
+
+```sh
+sabm update --keep 10
+sabm update --check --json
+```
+
+For a custom root, pass `--data-root` to **each** check and update. Use the `STEALTH_DATA_DIR`
+configured for the entry, not the profile directory. For example, in **Windows CMD**:
+
+```bat
+set "SABM_ROOT=C:\path\to\runtime-data"
+sabm.cmd update --check --json --data-root "%SABM_ROOT%"
+```
+
+After reviewing the versions and closing the clients using that root:
+
+```bat
+sabm.cmd update --data-root "%SABM_ROOT%" --keep 10
+sabm.cmd update --check --json --data-root "%SABM_ROOT%"
+```
+
+In **PowerShell**, define the path with `$sabmRoot = 'C:\path\to\runtime-data'` and replace
+`"%SABM_ROOT%"` with `"$sabmRoot"` in those commands. Without a global install, substitute
+`npx --yes --package=secret-agent-browser-mcps@latest sabm` for `sabm`.
+
+All shim entries on the same root read the same `current.json` on startup. Reconnect them to load
+the updated runtime; a running broker is not hot-swapped. `update` does not rewrite harness
+configuration or profiles. Different roots must be updated separately. Entries that start a
+versioned broker file directly do not follow the shim and must be migrated explicitly.
+
+Claude Code native plugins use their own marketplace update path. To enable its native automatic
+updates, open `/plugin` → **Marketplaces**, select `cloakbrowser-mcp`, and turn on auto-update.
+Reload the plugins or start a new session to use the refreshed version. Do not copy a dedicated
+single-engine plugin over a shared universal installer bundle to align versions.
 
 ## Interactive menu (`sabm`, `sabm tui`)
 
@@ -147,12 +244,12 @@ inline/dotted TOML collisions, duplicate keys and Windows OpenCode paths are ref
 
 ## Paths and formats
 
-| Harness | User config | Project config | Format | Entry key |
-|---|---|---|---|---|
-| Claude Code | `claude plugin` owns it | plugin-owned | none | printed commands only |
-| Codex | `~/.codex/config.toml` (`CODEX_HOME` overrides) | `<project>/.codex/config.toml` | TOML | `mcp_servers.<name>` |
-| Antigravity | `~/.gemini/config/mcp_config.json` | `<workspace>/.agents/mcp_config.json` | JSON | `mcpServers.<name>` |
-| OpenCode | `~/.config/opencode/opencode.jsonc` (`XDG_CONFIG_HOME` overrides) | `<project>/opencode.json(c)` | JSONC | `mcp.servers.<name>` |
+| Harness     | User config                                                       | Project config                        | Format | Entry key             |
+| ----------- | ----------------------------------------------------------------- | ------------------------------------- | ------ | --------------------- |
+| Claude Code | `claude plugin` owns it                                           | plugin-owned                          | none   | printed commands only |
+| Codex       | `~/.codex/config.toml` (`CODEX_HOME` overrides)                   | `<project>/.codex/config.toml`        | TOML   | `mcp_servers.<name>`  |
+| Antigravity | `~/.gemini/config/mcp_config.json`                                | `<workspace>/.agents/mcp_config.json` | JSON   | `mcpServers.<name>`   |
+| OpenCode    | `~/.config/opencode/opencode.jsonc` (`XDG_CONFIG_HOME` overrides) | `<project>/opencode.json(c)`          | JSONC  | `mcp.servers.<name>`  |
 
 OpenClaw and Hermes stay visible in `list` but have no writer in Phase 1. OpenCode global writes on
 Windows are refused until an upstream path is verified. `--data-root` beats every environment value.
@@ -174,12 +271,12 @@ version is skipped, and commits that do not change the installer version are ski
 
 One-time npm setup, on the package's **Settings → Trusted Publisher → GitHub Actions** page:
 
-| Field | Value |
-|---|---|
-| Organisation or user | `FiredMosquito831` |
-| Repository | `secret-agent-browser-mcps` |
-| Workflow filename | `npm-release.yml` |
-| Environment | leave EMPTY |
+| Field                | Value                       |
+| -------------------- | --------------------------- |
+| Organisation or user | `FiredMosquito831`          |
+| Repository           | `secret-agent-browser-mcps` |
+| Workflow filename    | `npm-release.yml`           |
+| Environment          | leave EMPTY                 |
 
 If the dashboard shows Allowed actions, enable `npm publish`; newer trusted-publisher configurations
 default to staging only. The workflow pins npm 11.19.0, publishes with `--access public --provenance`,
