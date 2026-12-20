@@ -855,7 +855,12 @@ export function superviseWindowsChild(options) {
   let graceTimer = null;
   // Client request ids whose answer has not crossed stdout yet.
   const inFlight = new Set();
-  function shutdown(reason, exitCode = 0) {
+  // `immediate` is the idle reaper's path: the worker has answered tools/list,
+  // and the pinned wrapper does not act on stdin EOF after that (measured), so
+  // ending its stdin only keeps a shutting-down launcher alive in front of the
+  // broker; the tree is killed at once instead. The broker-EOF path keeps the
+  // grace so a wrapper that does honour EOF can close its browser cleanly.
+  function shutdown(reason, exitCode = 0, immediate = false) {
     if (shuttingDown) {
       return;
     }
@@ -864,11 +869,17 @@ export function superviseWindowsChild(options) {
       clearTimeout(idleTimer);
       idleTimer = null;
     }
-    log(`${reason}; closing the backend (grace ${graceMs} ms)`);
+    log(`${reason}; ${immediate ? 'killing the backend tree' : `closing the backend (grace ${graceMs} ms)`}`);
     try {
       child.stdin.end();
     } catch {
       // Already closed.
+    }
+    if (immediate) {
+      log(`killing its process tree pid=${String(child.pid)}`);
+      const result = killTree(child.pid);
+      exit(result !== null && typeof result === 'object' && result.ok === false ? 1 : exitCode);
+      return;
     }
     graceTimer = setTimeout(() => {
       log(`the backend did not exit within ${graceMs} ms; killing its process tree pid=${String(child.pid)}`);
@@ -892,7 +903,7 @@ export function superviseWindowsChild(options) {
       if (inFlight.size > 0 || shuttingDown) {
         return;
       }
-      shutdown(`no client activity for ${idleMs} ms (${BACKEND_IDLE_ENV}); idle reaper`);
+      shutdown(`no client activity for ${idleMs} ms (${BACKEND_IDLE_ENV}); idle reaper`, 0, true);
     }, idleMs);
     idleTimer.unref?.();
   }
