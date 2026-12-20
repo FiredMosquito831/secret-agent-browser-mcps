@@ -50,7 +50,13 @@ import {
   SEARCH_ENGINE_DEFAULT,
   sha256File,
 } from './lib/password-manager.mjs';
-import { isRealDirectory, overlayPolicyPath, overlayRoot } from './lib/camoufox-overlay.mjs';
+import {
+  isRealDirectory,
+  overlayPolicyPath,
+  overlayRoot,
+  pruneStaleLeases,
+  readOverlayMarker,
+} from './lib/camoufox-overlay.mjs';
 import { DATA_ROOT_SOURCES, launcherSettingsReport, resolveDataRoot } from './lib/launcher-settings.mjs';
 import { PING_TIMEOUT_ENGINE_ID, pingTimeoutProblemNote, resolvePingTimeout } from './lib/ping-timeout.mjs';
 import { readProvisioningRecord } from './lib/provision.mjs';
@@ -2820,6 +2826,97 @@ function passwordBlockedNote(status) {
   return PASSWORD_MANAGER_BLOCKED_NOTES[status] ?? 'Saved logins: the setting stays off for this start.';
 }
 
+// Blocked-overlay diagnostics (2.27.1, #76). Additive keys that appear only on a
+// blocked path, so every applied payload stays byte-identical to 2.27.0. The
+// overlay is applied once per launcher start, so the remedy is a backend
+// restart, and browser_close does not restart the launcher.
+//
+// `blockedSource` is the blocked status the record holds: blocked-by-overlay,
+// blocked-by-existing-overlay, blocked-config, blocked-by-build-policy, or the
+// retained blocked-by-existing-policy. `blockedFailure` is the record's failure
+// kind (transient, probe, create, busy, foreign, platform, or an OS error code
+// such as ENOSPC), or, when the broker re-checks an applied record and finds it
+// unusable, its own reason: overlay-missing, policy-missing or policy-mismatch.
+// `blockingLeases` is the number of live session leases kept after stale ones
+// are pruned; it is counted only inside this plugin's own overlay tree, and a
+// directory this plugin did not write is never read, pruned or touched and
+// counts 0. The remediation sentence names the honest fix for that source and
+// failure.
+function blockedOverlayFailure(record, fallback = null) {
+  if (typeof record?.failure === 'string' && record.failure.trim() !== '') {
+    return record.failure.trim();
+  }
+  return fallback;
+}
+
+function overlayBlockingLeases(record) {
+  const overlay = passwordOverlayDirectory(record);
+  if (overlay === null || readOverlayMarker(overlay).state !== 'ours') {
+    return 0;
+  }
+  try {
+    return pruneStaleLeases(overlay).kept.length;
+  } catch {
+    return 0;
+  }
+}
+
+function blockedOverlayRemediation(status, failure, blockingLeases, overlayPath) {
+  if (status === 'blocked-by-existing-overlay') {
+    const where = nonEmptyString(overlayPath) ? ` ${overlayPath}` : '';
+    return (
+      `The overlay path${where} already holds something this plugin did not write and leaves untouched: inspect it ` +
+      'and move or remove it yourself if that is safe, then restart the Camoufox backend (or the MCP server); ' +
+      'browser_close does not restart the launcher.'
+    );
+  }
+  if (status === 'blocked-config') {
+    return (
+      'Make the wrapper config file named in the note a readable JSON object with the documented shape (or unset ' +
+      'the setting that points at it), then restart the Camoufox backend (or the MCP server); browser_close does ' +
+      'not restart the launcher.'
+    );
+  }
+  if (status === 'blocked-by-build-policy') {
+    return (
+      'Restore the pinned Camoufox build so its camoufox.exe and distribution/policies.json are present and ' +
+      'readable, then restart the Camoufox backend (or the MCP server); browser_close does not restart the launcher.'
+    );
+  }
+  if (status === 'blocked-by-existing-policy') {
+    return (
+      'Move or remove the per-user Firefox policy file named in the note yourself, then restart the Camoufox ' +
+      'backend (or the MCP server); browser_close does not restart the launcher.'
+    );
+  }
+  if (failure === 'platform') {
+    return 'The Camoufox overlay is Windows-only, so on this platform the stock build runs and there is nothing to fix here.';
+  }
+  if (blockingLeases > 0) {
+    return (
+      'Close sessions using this profile and restart the Camoufox backend (or the MCP server); leases from exited ' +
+      'sessions are pruned automatically, and browser_close does not restart the launcher.'
+    );
+  }
+  if (failure === 'probe') {
+    return (
+      'Firefox did not read the overlay policy, a result cached for this Camoufox build and policy document, so a ' +
+      'restart alone will not retry it: update the Camoufox build or the plugin and restart the Camoufox backend ' +
+      '(or the MCP server); browser_close does not restart the launcher.'
+    );
+  }
+  if (failure === 'busy') {
+    return (
+      'Another Camoufox session or start is using the overlay: close other sessions and wait for the start to ' +
+      'finish, then restart the Camoufox backend (or the MCP server); browser_close does not restart the launcher.'
+    );
+  }
+  return (
+    'Restart the Camoufox backend (or the MCP server) so the next start rebuilds the overlay; browser_close does ' +
+    'not restart the launcher.'
+  );
+}
+
 // The recorded overlay, re-checked with lstat and containment: a junction, a
 // file, a foreign directory or a path outside the plugin overlay root is not a
 // usable overlay even when the record says applied.
@@ -2898,6 +2995,8 @@ function passwordManagerFacts() {
     return { ...facts, passwordManagerNote: PASSWORD_MANAGER_PENDING_NOTE };
   }
   if (record.status !== 'applied') {
+    const blockingLeases = overlayBlockingLeases(record);
+    const failure = blockedOverlayFailure(record);
     return {
       ...facts,
       passwordManagerSource: record.status,
@@ -2905,10 +3004,20 @@ function passwordManagerFacts() {
         typeof record.note === 'string' && record.note !== ''
           ? record.note
           : passwordBlockedNote(record.status),
+      passwordManagerBlockedSource: record.status,
+      passwordManagerBlockedFailure: failure,
+      passwordManagerBlockingLeases: blockingLeases,
+      passwordManagerRemediation: blockedOverlayRemediation(
+        record.status,
+        failure,
+        blockingLeases,
+        record.overlay,
+      ),
     };
   }
   const overlay = passwordOverlayDirectory(record);
   if (overlay === null) {
+    const failure = blockedOverlayFailure(record, 'overlay-missing');
     return {
       ...facts,
       passwordManagerSource: 'blocked-by-overlay',
@@ -2916,6 +3025,10 @@ function passwordManagerFacts() {
         ? `Saved logins: the recorded overlay ${record.overlay} is missing, or is not a real directory inside ` +
           'the plugin overlay directory, so the setting stays off for this start.'
         : passwordBlockedNote('blocked-by-overlay'),
+      passwordManagerBlockedSource: 'blocked-by-overlay',
+      passwordManagerBlockedFailure: failure,
+      passwordManagerBlockingLeases: 0,
+      passwordManagerRemediation: blockedOverlayRemediation('blocked-by-overlay', failure, 0, record.overlay),
     };
   }
   const file = overlayPolicyPath(overlay);
@@ -2938,12 +3051,23 @@ function passwordManagerFacts() {
         'the next Camoufox start rewrites it before the setting is used.',
     };
   }
+  const failure = blockedOverlayFailure(record, hash === null ? 'policy-missing' : 'policy-mismatch');
+  const blockingLeases = overlayBlockingLeases(record);
   return {
     ...facts,
     passwordManagerSource: 'blocked-by-overlay',
     passwordManagerNote:
       `Saved logins: ${file} ${hash === null ? 'is missing' : 'no longer matches the policy this plugin wrote'}, ` +
       'so the setting stays off for this start; the next Camoufox start rebuilds the overlay.',
+    passwordManagerBlockedSource: 'blocked-by-overlay',
+    passwordManagerBlockedFailure: failure,
+    passwordManagerBlockingLeases: blockingLeases,
+    passwordManagerRemediation: blockedOverlayRemediation(
+      'blocked-by-overlay',
+      failure,
+      blockingLeases,
+      overlay,
+    ),
   };
 }
 
@@ -3016,6 +3140,8 @@ function searchEnginesFacts() {
     return facts;
   }
   if (record.status !== 'applied') {
+    const blockingLeases = overlayBlockingLeases(record);
+    const failure = blockedOverlayFailure(record);
     return {
       ...facts,
       searchEnginesSource: 'blocked-by-overlay',
@@ -3024,16 +3150,30 @@ function searchEnginesFacts() {
           ? record.note
           : 'Search engines: the Camoufox overlay build could not be created or verified, so the stock build is ' +
             'in use and its own search-engine policy stays in force.',
+      searchEnginesBlockedSource: record.status,
+      searchEnginesBlockedFailure: failure,
+      searchEnginesBlockingLeases: blockingLeases,
+      searchEnginesRemediation: blockedOverlayRemediation(
+        record.status,
+        failure,
+        blockingLeases,
+        record.overlay,
+      ),
     };
   }
   const overlay = passwordOverlayDirectory(record);
   if (overlay === null) {
+    const failure = blockedOverlayFailure(record, 'overlay-missing');
     return {
       ...facts,
       searchEnginesSource: 'blocked-by-overlay',
       searchEnginesNote:
         'Search engines: the recorded overlay is missing, or is not a real directory inside the plugin overlay ' +
         'directory, so the stock build and its own search-engine policy are in force for this start.',
+      searchEnginesBlockedSource: 'blocked-by-overlay',
+      searchEnginesBlockedFailure: failure,
+      searchEnginesBlockingLeases: 0,
+      searchEnginesRemediation: blockedOverlayRemediation('blocked-by-overlay', failure, 0, null),
     };
   }
   const file = overlayPolicyPath(overlay);
@@ -3041,6 +3181,8 @@ function searchEnginesFacts() {
   const managed = typeof record.managedPolicyHash === 'string' && hash === record.managedPolicyHash;
   const probe = typeof record.probePolicyHash === 'string' && hash === record.probePolicyHash;
   if (!managed && !probe) {
+    const failure = blockedOverlayFailure(record, hash === null ? 'policy-missing' : 'policy-mismatch');
+    const blockingLeases = overlayBlockingLeases(record);
     return {
       ...facts,
       searchEnginesSource: 'blocked-by-overlay',
@@ -3048,6 +3190,15 @@ function searchEnginesFacts() {
         `Search engines: the overlay policy ${file} ` +
         (hash === null ? 'is missing' : 'no longer matches the policy this plugin wrote') +
         ', so the next Camoufox start rebuilds the overlay.',
+      searchEnginesBlockedSource: 'blocked-by-overlay',
+      searchEnginesBlockedFailure: failure,
+      searchEnginesBlockingLeases: blockingLeases,
+      searchEnginesRemediation: blockedOverlayRemediation(
+        'blocked-by-overlay',
+        failure,
+        blockingLeases,
+        overlay,
+      ),
     };
   }
   if (record.searchSource !== 'overlay') {

@@ -47,7 +47,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 //     strip and the overlay state (tests/python);
 //   - the broker report: off adds no password key anywhere, search keys appear
 //     for the camoufox engine only, on reports what happened and the engines that
-//     cannot apply it say so.
+//     cannot apply it say so; a blocked overlay (2.27.1, #76) adds the structured
+//     blocked source, failure kind, blocking-lease count and remediation, and
+//     an applied payload carries none of those keys.
 interface JsonRpcResponse {
   id?: number;
   result?: {
@@ -462,7 +464,7 @@ describe('password_manager in the shipped manifests', () => {
       version: string;
       userConfig: Record<string, { type?: string; default?: unknown; description?: string }>;
     };
-    expect(plugin.version).toBe('2.27.0');
+    expect(plugin.version).toBe('2.27.1');
     const setting = plugin.userConfig.password_manager;
     expect(setting, `${name} declares password_manager`).toBeDefined();
     expect(setting.type).toBe('boolean');
@@ -543,7 +545,7 @@ describe('password_manager in the shipped manifests', () => {
       expect(readme).toContain('search.json.mozlz4');
     }
     expect(readFileSync(path.join(universalDir, 'README.md'), 'utf8')).toContain('native-unavailable');
-    expect(readFileSync(path.join(camoufoxDir, 'README.md'), 'utf8')).toContain('**2.27.0**');
+    expect(readFileSync(path.join(camoufoxDir, 'README.md'), 'utf8')).toContain('**2.27.1**');
   });
 });
 
@@ -1989,6 +1991,20 @@ describe('applyPasswordManager', () => {
     expect(record(fixture)).toMatchObject({ failure: 'space' });
   });
 
+  it('records the setup failure kind when the overlay operation lock is held', async () => {
+    const fixture = buildFixture();
+    const lockFile = path.join(fixture.pluginData, 'config', 'camoufox', '.overlay-operation.json');
+    mkdirSync(path.dirname(lockFile), { recursive: true });
+    writeFileSync(lockFile, JSON.stringify({ engine: 'camoufox', pid: process.pid }));
+    const run = await runApply(fixture, {
+      step: (options) => library.applyCamoufoxOverlay({ ...options, lockTimeoutMs: 60 }),
+    });
+    expect(run.result.status).toBe('blocked-by-overlay');
+    expect(run.result.executable).toBe(fixture.binary);
+    expect(record(fixture)).toMatchObject({ status: 'blocked-by-overlay', failure: 'busy' });
+    expect(run.logs.join('\n')).toContain('another start is preparing the overlay');
+  });
+
   it('uses the stock build with the signon prefs when the build needs neither transform', async () => {
     const unlocked = {
       ...BUILD_POLICY,
@@ -2671,6 +2687,15 @@ describe('the broker report', () => {
       passwordManagerOverlay: null,
     });
     expect(String(missingCapabilities.passwordManagerNote)).toContain('missing');
+    // 2.27.1: the broker's own re-check names its reason in structured form.
+    expect(missingCapabilities).toMatchObject({
+      passwordManagerBlockedSource: 'blocked-by-overlay',
+      passwordManagerBlockedFailure: 'overlay-missing',
+      passwordManagerBlockingLeases: 0,
+      searchEnginesBlockedSource: 'blocked-by-overlay',
+      searchEnginesBlockedFailure: 'overlay-missing',
+      searchEnginesBlockingLeases: 0,
+    });
 
     const modifiedRoot = tempRoot('password-modified-overlay-');
     const modifiedPlugin = createStubPlugin(modifiedRoot);
@@ -2696,6 +2721,30 @@ describe('the broker report', () => {
     expect(String(capabilities.passwordManagerNote)).toContain('no longer matches');
     expect(initialized.result?.instructions ?? '').toContain('Saved logins:');
     expect(initialized.result?.instructions ?? '').not.toContain('Saved logins are enabled');
+    expect(capabilities).toMatchObject({
+      passwordManagerBlockedSource: 'blocked-by-overlay',
+      passwordManagerBlockedFailure: 'policy-mismatch',
+      passwordManagerBlockingLeases: 0,
+      searchEnginesBlockedSource: 'blocked-by-overlay',
+      searchEnginesBlockedFailure: 'policy-mismatch',
+    });
+    expect(capabilities.searchEnginesRemediation).toBe(capabilities.passwordManagerRemediation);
+    expect(String(capabilities.passwordManagerRemediation)).toContain('Restart the Camoufox backend');
+
+    // A policy file that is gone is a missing policy, not a mismatch.
+    rmSync(modified.file, { force: true });
+    const goneSession = startBroker({
+      pluginDir: modifiedPlugin,
+      dataDir: path.join(modifiedRoot, 'data'),
+      engine: 'camoufox',
+      env: { STEALTH_PASSWORD_MANAGER: 'true' },
+    });
+    await initialize(goneSession);
+    const gone = await payload(goneSession, 'browser_capabilities');
+    expect(gone).toMatchObject({
+      passwordManagerBlockedFailure: 'policy-missing',
+      searchEnginesBlockedFailure: 'policy-missing',
+    });
   });
 
   it('refuses a recorded overlay outside the plugin overlay root', async () => {
@@ -2785,6 +2834,266 @@ describe('the broker report', () => {
       expect(report(await payload(session, 'browser_engine_status'))).toEqual(report(capabilities));
       expect(initialized.result?.instructions ?? '').toContain('Saved logins:');
     }
+  });
+
+  // --- blocked-overlay diagnostics (2.27.1, #76) -------------------------
+  it('adds no blocked-diagnostic key on an applied start', async () => {
+    const root = tempRoot('password-applied-keys-');
+    const plugin = createStubPlugin(root);
+    appliedRecord(root, MANAGED_TEXT, {
+      searchSource: 'overlay',
+      searchDefault: 'Google',
+      searchMigration: 'no-file',
+      searchBackupFile: null,
+      searchNote: null,
+    });
+    const session = startBroker({
+      pluginDir: plugin,
+      dataDir: path.join(root, 'data'),
+      engine: 'camoufox',
+      env: { STEALTH_PASSWORD_MANAGER: 'true' },
+    });
+    await initialize(session);
+    for (const tool of ['browser_capabilities', 'browser_engine_status']) {
+      const value = await payload(session, tool);
+      // Equality with 2.27.0: the applied payload carries exactly the keys it
+      // always did, in the password and search groups, and no blocked key.
+      expect(
+        Object.keys(value)
+          .filter((key) => key.startsWith('passwordManager') || key.startsWith('searchEngines'))
+          .sort(),
+        `${tool}`,
+      ).toEqual([
+        'passwordManagerApplies',
+        'passwordManagerEnabled',
+        'passwordManagerOverlay',
+        'passwordManagerOverlayMode',
+        'passwordManagerPolicyFile',
+        'passwordManagerSource',
+        'passwordManagerStore',
+        'searchEnginesDefault',
+        'searchEnginesNote',
+        'searchEnginesPolicyFile',
+        'searchEnginesSource',
+      ]);
+      expect(value.passwordManagerSource, `${tool}`).toBe('overlay');
+      expect(value.searchEnginesSource, `${tool}`).toBe('overlay');
+    }
+  });
+
+  it('reports structured diagnostics for every blocked source and mirrors them for search engines', async () => {
+    const cases = [
+      {
+        status: 'blocked-by-overlay',
+        failure: 'transient',
+        expect: [
+          'Restart the Camoufox backend (or the MCP server)',
+          'browser_close does not restart the launcher',
+        ],
+      },
+      {
+        status: 'blocked-by-overlay',
+        failure: 'probe',
+        expect: ['cached for this Camoufox build and policy document'],
+      },
+      { status: 'blocked-by-overlay', failure: 'platform', expect: ['Windows-only'] },
+      { status: 'blocked-by-overlay', failure: 'busy', expect: ['Another Camoufox session or start'] },
+      {
+        status: 'blocked-by-existing-overlay',
+        failure: 'foreign',
+        expect: ['did not write', 'move or remove it yourself'],
+      },
+      { status: 'blocked-config', failure: null, expect: ['wrapper config file'] },
+      { status: 'blocked-by-build-policy', failure: null, expect: ['pinned Camoufox build'] },
+      { status: 'blocked-by-existing-policy', failure: null, expect: ['per-user Firefox policy file'] },
+    ] as const;
+    for (const item of cases) {
+      const root = tempRoot(`password-diagnostics-${item.status}-${String(item.failure)}-`);
+      const plugin = createStubPlugin(root);
+      const dataDir = path.join(root, 'data');
+      library.writePasswordPolicyRecord(dataDir, {
+        version: 1,
+        engine: 'camoufox',
+        status: item.status,
+        build: 'v156.0.1-beta.39',
+        ...(item.failure === null ? {} : { failure: item.failure }),
+        overlay: null,
+        policyFile: null,
+        searchSource: 'blocked',
+        note: `Saved logins: ${item.status}.`,
+        checkedAt: '2026-10-26T00:00:00Z',
+      });
+      const session = startBroker({
+        pluginDir: plugin,
+        dataDir,
+        engine: 'camoufox',
+        env: { STEALTH_PASSWORD_MANAGER: 'true' },
+      });
+      const initialized = await initialize(session);
+      for (const tool of ['browser_capabilities', 'browser_engine_status']) {
+        const value = await payload(session, tool);
+        expect(value, `${item.status}/${String(item.failure)}/${tool}`).toMatchObject({
+          passwordManagerSource: item.status,
+          passwordManagerBlockedSource: item.status,
+          passwordManagerBlockedFailure: item.failure,
+          passwordManagerBlockingLeases: 0,
+          searchEnginesSource: 'blocked-by-overlay',
+          searchEnginesBlockedSource: item.status,
+          searchEnginesBlockedFailure: item.failure,
+          searchEnginesBlockingLeases: 0,
+        });
+        // One overlay decision: the search group mirrors the password sentence.
+        expect(value.searchEnginesRemediation, `${item.status}/${tool}`).toBe(
+          value.passwordManagerRemediation,
+        );
+      }
+      const capabilities = await payload(session, 'browser_capabilities');
+      const remediation = String(capabilities.passwordManagerRemediation);
+      for (const phrase of item.expect) {
+        expect(remediation, `${item.status}/${String(item.failure)} names ${phrase}`).toContain(phrase);
+      }
+      expect(initialized.result?.instructions ?? '').toContain('Saved logins:');
+    }
+  }, 60_000);
+
+  it('names the foreign overlay path and never prunes or touches it', async () => {
+    const root = tempRoot('password-diagnostics-foreign-overlay-');
+    const plugin = createStubPlugin(root);
+    const dataDir = path.join(root, 'data');
+    const overlay = path.join(dataDir, overlays.OVERLAY_ROOT_NAME, '156.0.1-beta.39-b38343bc');
+    mkdirSync(path.join(overlay, 'distribution'), { recursive: true });
+    writeFileSync(path.join(overlay, 'distribution', 'policies.json'), '{"policies":{}}\n');
+    const foreignLease = writeLease(overlay, `.session-${DEAD_PID}.json`, {
+      engine: 'camoufox',
+      pid: DEAD_PID,
+    });
+    library.writePasswordPolicyRecord(dataDir, {
+      version: 1,
+      engine: 'camoufox',
+      status: 'blocked-by-existing-overlay',
+      build: 'v156.0.1-beta.39',
+      failure: 'foreign',
+      overlay,
+      policyFile: null,
+      searchSource: 'blocked',
+      note: 'Saved logins: blocked-by-existing-overlay.',
+      checkedAt: '2026-10-26T00:00:00Z',
+    });
+    const session = startBroker({
+      pluginDir: plugin,
+      dataDir,
+      engine: 'camoufox',
+      env: { STEALTH_PASSWORD_MANAGER: 'true' },
+    });
+    await initialize(session);
+    const capabilities = await payload(session, 'browser_capabilities');
+    expect(capabilities).toMatchObject({
+      passwordManagerBlockedSource: 'blocked-by-existing-overlay',
+      passwordManagerBlockedFailure: 'foreign',
+      passwordManagerBlockingLeases: 0,
+      searchEnginesBlockedSource: 'blocked-by-existing-overlay',
+      searchEnginesBlockedFailure: 'foreign',
+      searchEnginesBlockingLeases: 0,
+    });
+    const remediation = String(capabilities.passwordManagerRemediation);
+    expect(remediation).toContain(overlay);
+    expect(remediation).toContain('did not write');
+    // A directory this plugin did not write is never pruned or touched.
+    expect(existsSync(foreignLease)).toBe(true);
+    expect(readdirSync(overlay).sort()).toEqual(['distribution', `.session-${DEAD_PID}.json`].sort());
+  });
+
+  it('counts the live session leases kept after pruning on a blocked overlay', async () => {
+    const root = tempRoot('password-blocking-leases-');
+    const plugin = createStubPlugin(root);
+    const dataDir = path.join(root, 'data');
+    const overlay = path.join(dataDir, overlays.OVERLAY_ROOT_NAME, '156.0.1-beta.39-b38343bc');
+    mkdirSync(path.join(overlay, 'distribution'), { recursive: true });
+    writeFileSync(
+      path.join(overlay, overlays.OVERLAY_MARKER_FILENAME),
+      JSON.stringify({
+        version: 1,
+        engine: 'camoufox',
+        pluginOverlayFormat: 1,
+        createdAt: '2026-10-26T00:00:00Z',
+      }),
+    );
+    writeFileSync(path.join(overlay, 'distribution', 'policies.json'), MANAGED_TEXT);
+    const deadLease = writeLease(overlay, `.session-${DEAD_PID}.json`, { engine: 'camoufox', pid: DEAD_PID });
+    const corruptLease = writeLease(overlay, '.session-1001.json', 'not json');
+    // A live launcher: a process whose command line names launch-camoufox, so the
+    // Windows identity probe keeps its lease; on POSIX pid liveness alone keeps it.
+    const launcher = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000);', 'launch-camoufox'], {
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    try {
+      const liveLease = writeLease(overlay, `.session-${launcher.pid}.json`, {
+        engine: 'camoufox',
+        pid: launcher.pid,
+      });
+      library.writePasswordPolicyRecord(dataDir, {
+        version: 1,
+        engine: 'camoufox',
+        status: 'blocked-by-overlay',
+        build: 'v156.0.1-beta.39',
+        failure: 'transient',
+        overlay,
+        policyFile: overlays.overlayPolicyPath(overlay),
+        searchSource: 'blocked',
+        note: 'Saved logins: blocked-by-overlay.',
+        checkedAt: '2026-10-26T00:00:00Z',
+      });
+      const session = startBroker({
+        pluginDir: plugin,
+        dataDir,
+        engine: 'camoufox',
+        env: { STEALTH_PASSWORD_MANAGER: 'true' },
+      });
+      await initialize(session);
+      const capabilities = await payload(session, 'browser_capabilities');
+      expect(capabilities).toMatchObject({
+        passwordManagerBlockedSource: 'blocked-by-overlay',
+        passwordManagerBlockedFailure: 'transient',
+        passwordManagerBlockingLeases: 1,
+        searchEnginesBlockedSource: 'blocked-by-overlay',
+        searchEnginesBlockedFailure: 'transient',
+        searchEnginesBlockingLeases: 1,
+      });
+      expect(String(capabilities.passwordManagerRemediation)).toContain('Close sessions using this profile');
+      expect(String(capabilities.passwordManagerRemediation)).toContain(
+        'browser_close does not restart the launcher',
+      );
+      // Stale leases were pruned; the live launcher's lease stays.
+      expect(existsSync(deadLease)).toBe(false);
+      expect(existsSync(corruptLease)).toBe(false);
+      expect(existsSync(liveLease)).toBe(true);
+      const status = await payload(session, 'browser_engine_status');
+      expect(status.passwordManagerBlockingLeases).toBe(1);
+      expect(status.searchEnginesBlockingLeases).toBe(1);
+    } finally {
+      launcher.kill();
+    }
+  }, 60_000);
+
+  it('reports a policy-less overlay as a missing-policy blocked source for search too', async () => {
+    const root = tempRoot('search-diagnostics-policy-missing-');
+    const plugin = createStubPlugin(root);
+    const { file, overlayDir } = appliedRecord(root, MANAGED_TEXT, { searchSource: 'overlay' });
+    rmSync(file, { force: true });
+    const session = startBroker({ pluginDir: plugin, dataDir: path.join(root, 'data'), engine: 'camoufox' });
+    await initialize(session);
+    const capabilities = await payload(session, 'browser_capabilities');
+    expect(capabilities).toMatchObject({
+      searchEnginesSource: 'blocked-by-overlay',
+      searchEnginesBlockedSource: 'blocked-by-overlay',
+      searchEnginesBlockedFailure: 'policy-missing',
+      searchEnginesBlockingLeases: 0,
+    });
+    // password_manager is off here: no password keys at all, including none of the new ones.
+    expect(Object.keys(capabilities).filter((key) => key.startsWith('passwordManager'))).toEqual([]);
+    expect(overlayDir).toContain('camoufox-overlay');
+    expect(typeof capabilities.searchEnginesRemediation).toBe('string');
   });
 
   it('reports an INI wrapper config as inert without touching it', async () => {
