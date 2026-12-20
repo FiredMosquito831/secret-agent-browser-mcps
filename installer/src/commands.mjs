@@ -890,8 +890,22 @@ export async function listResult(options, context) {
 export async function doctorResult(options, context) {
   const doctorHarness = Array.isArray(options.harness) ? options.harness[0] : (options.harness ?? 'codex');
   const { allTargets } = await import('./harnesses.mjs');
-  const { startCheck } = await import('./doctor.mjs');
+  const { startCheck, DOCTOR_ERAS } = await import('./doctor.mjs');
   const { scanLocksForDoctor } = await import('./doctor-static.mjs');
+  if (options.era !== undefined && !DOCTOR_ERAS.includes(options.era)) {
+    throw Object.assign(new Error(`Unknown era "${String(options.era)}".`), {
+      code: 'usage',
+      kind: 'unknown-era',
+      remedy: `Use one of: ${DOCTOR_ERAS.join(', ')}.`,
+    });
+  }
+  if (options.era !== undefined && !options.start) {
+    throw Object.assign(new Error('--era applies to doctor --start only.'), {
+      code: 'usage',
+      kind: 'era-without-start',
+      remedy: 'Add --start, for example: doctor codex --start --era 2026 --json.',
+    });
+  }
   const checks = [];
   try {
     const schema = await loadSchema(options, context);
@@ -1063,6 +1077,7 @@ export async function doctorResult(options, context) {
         entry: options.name ?? 'cloakbrowser',
         timeout: Number(options.timeout ?? 45000),
         env: context.env,
+        era: options.era ?? 'classic',
       });
       checks.push(...start.checks);
     }

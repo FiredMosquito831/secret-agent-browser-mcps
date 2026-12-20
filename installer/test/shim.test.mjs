@@ -145,6 +145,41 @@ process.stdin.on('end', () => process.exit(0));
 // the runner exit. This intentionally has no stdin 'end' handler.
 const SILENT_BROKER = 'setInterval(() => {}, 1000);\n';
 
+// The same stub with the server/discover probe (#71): it records every request
+// method it receives, in order, to SABM_TEST_ORDER and answers discover with
+// the legacy JSON-RPC error the broker returns (-32602). DISCOVER_SILENT skips
+// that answer, which is the deadlock shape a broker without the fix has.
+const discoverStub = (answerDiscover) => `
+import { appendFileSync } from 'node:fs';
+let buffer = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => {
+  buffer += chunk;
+  for (;;) {
+    const at = buffer.indexOf('\\n');
+    if (at === -1) break;
+    const raw = buffer.slice(0, at);
+    buffer = buffer.slice(at + 1);
+    let message;
+    try { message = JSON.parse(raw); } catch { continue; }
+    if (!message.method || message.id === undefined) continue;
+    appendFileSync(process.env.SABM_TEST_ORDER, message.method + '\\n');
+    if (message.method === 'server/discover') {
+      ${answerDiscover ? "process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, error: { code: -32602, message: 'server/discover is not supported by this server; use the classic initialize handshake.' } }) + '\\n');" : ''}
+      continue;
+    }
+    let result;
+    if (message.method === 'initialize') result = { protocolVersion: '2025-06-18', serverInfo: { name: 'stub', version: '0' }, capabilities: {} };
+    else if (message.method === 'tools/list') result = { tools: ['browser_capabilities','browser_engine_status','browser_profiles'].map((name) => ({ name, inputSchema: { type: 'object' } })) };
+    else if (message.method === 'tools/call') result = { content: [{ type: 'text', text: JSON.stringify({ dataDir: process.env.STEALTH_DATA_DIR, engine: 'cloak', toolProfile: 'portable', backendState: 'running', backendSubstate: null, startupMs: 12, provisioning: null }) }] };
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }) + '\\n');
+  }
+});
+process.stdin.on('end', () => process.exit(0));
+`;
+const DISCOVER_STUB_SERVER = discoverStub(true);
+const DISCOVER_SILENT_STUB_SERVER = discoverStub(false);
+
 test('doctor --start against a stub MCP server passes with three meta tools', async () => {
   const tree = await installedTree();
   const current = await readCurrent(tree.dataRoot);
@@ -211,6 +246,126 @@ test('doctor --start honours --timeout and never launches a browser', async () =
   );
   assert.equal(refused.code, 2);
   assert.match(refused.jsonLines[0].error.message, /later phase/);
+});
+
+test('doctor --start --era 2026 probes with server/discover and waits for its answer before initialize', async () => {
+  const tree = await installedTree();
+  const current = await readCurrent(tree.dataRoot);
+  await writeFile(join(tree.dataRoot, 'engine', current.pluginVersion, 'broker.mjs'), DISCOVER_STUB_SERVER);
+  const order = join(tree.root, 'discover-order.log');
+  const result = await invoke(
+    [
+      'doctor',
+      'codex',
+      '--start',
+      '--era',
+      '2026',
+      '--timeout',
+      '45000',
+      '--json',
+      '--from',
+      SCHEMA_FROM,
+      '--data-root',
+      tree.dataRoot,
+    ],
+    tree,
+    { env: baseEnv(tree, { SABM_TEST_ORDER: order }) },
+  );
+  assert.equal(result.code, 0, result.out);
+  const body = result.jsonLines[0];
+  assert.deepEqual(
+    body.checks.map((check) => check.name).filter((name) => name.startsWith('start-')),
+    ['start-discover', 'start-initialize', 'start-tools-list', 'start-capabilities'],
+  );
+  const discover = body.checks.find((check) => check.name === 'start-discover');
+  assert.equal(discover.status, 'ok');
+  assert.match(discover.message, /server\/discover answered with JSON-RPC error -32602/);
+  assert.match(discover.message, /legacy server; falling back to initialize/);
+  assert.equal(discover.details.answer.error.code, -32602);
+  // The probe was sent first and its answer was awaited: initialize only went
+  // out after the stub had answered server/discover.
+  assert.deepEqual((await readFile(order, 'utf8')).trim().split('\n'), [
+    'server/discover',
+    'initialize',
+    'tools/list',
+    'tools/call',
+  ]);
+  assert.deepEqual(body.writes, []);
+});
+
+test('doctor --start --era 2026 fails within --timeout when server/discover is never answered', async () => {
+  const tree = await installedTree();
+  const current = await readCurrent(tree.dataRoot);
+  await writeFile(
+    join(tree.dataRoot, 'engine', current.pluginVersion, 'broker.mjs'),
+    DISCOVER_SILENT_STUB_SERVER,
+  );
+  const order = join(tree.root, 'discover-silent-order.log');
+  const started = Date.now();
+  const result = await invoke(
+    [
+      'doctor',
+      'codex',
+      '--start',
+      '--era',
+      '2026',
+      '--timeout',
+      '600',
+      '--json',
+      '--from',
+      SCHEMA_FROM,
+      '--data-root',
+      tree.dataRoot,
+    ],
+    tree,
+    { env: baseEnv(tree, { SABM_TEST_ORDER: order }) },
+  );
+  const elapsed = Date.now() - started;
+  assert.equal(result.code, 3, result.out);
+  const handshake = result.jsonLines[0].checks.find((check) => check.name === 'start-handshake');
+  assert.match(handshake.message, /server\/discover timed out/);
+  // The classic initialize was never sent: the probe answer comes first.
+  assert.deepEqual((await readFile(order, 'utf8')).trim().split('\n'), ['server/discover']);
+  assert.ok(elapsed < 9000, `doctor took ${elapsed} ms to give up on the discover probe`);
+});
+
+test('doctor --start keeps the classic handshake by default and refuses a bad --era', async () => {
+  const tree = await installedTree();
+  const current = await readCurrent(tree.dataRoot);
+  await writeFile(join(tree.dataRoot, 'engine', current.pluginVersion, 'broker.mjs'), DISCOVER_STUB_SERVER);
+  const order = join(tree.root, 'classic-order.log');
+  const result = await invoke(
+    ['doctor', 'codex', '--start', '--json', '--from', SCHEMA_FROM, '--data-root', tree.dataRoot],
+    tree,
+    { env: baseEnv(tree, { SABM_TEST_ORDER: order }) },
+  );
+  assert.equal(result.code, 0, result.out);
+  assert.equal(
+    result.jsonLines[0].checks.some((check) => check.name === 'start-discover'),
+    false,
+  );
+  assert.deepEqual((await readFile(order, 'utf8')).trim().split('\n'), [
+    'initialize',
+    'tools/list',
+    'tools/call',
+  ]);
+  const unknown = await invoke(
+    ['doctor', 'codex', '--start', '--era', '1999', '--json', '--data-root', tree.dataRoot],
+    tree,
+  );
+  assert.equal(unknown.code, 1, unknown.out);
+  assert.equal(unknown.jsonLines[0].error.kind, 'unknown-era');
+  assert.match(unknown.jsonLines[0].error.remedy, /classic, 2026/);
+  const staticOnly = await invoke(
+    ['doctor', 'codex', '--static', '--era', '2026', '--json', '--data-root', tree.dataRoot],
+    tree,
+  );
+  assert.equal(staticOnly.code, 1, staticOnly.out);
+  assert.equal(staticOnly.jsonLines[0].error.kind, 'era-without-start');
+  const help = await invoke(['doctor', '--help'], tree);
+  assert.equal(help.code, 0);
+  assert.match(help.out, /--era <era>/);
+  assert.match(help.out, /server\/discover probe first/);
 });
 
 test('a failed doctor --start leaves no child handles and the process exits promptly', async () => {

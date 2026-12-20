@@ -4462,13 +4462,33 @@ function handleClientRootsAnswer(message) {
 //
 // Two kinds of line are not initialize: a notification, and the 2026-era
 // `server/discover` era probe that a current client sends immediately before
-// initialize (observed from Claude Code 2.1.310). Both are buffered, because a
-// conforming client either does not wait for them or sends initialize at once,
-// and because answering discover would need the backend whose environment is
-// what is being decided. Any *other* request before initialize comes from a
-// client that will never give us roots: the safe plugin-data default is used,
-// the backend starts, and the request is replayed exactly as before.
-const deferredStart = { lines: [], started: false };
+// initialize (observed from Claude Code 2.1.310). A notification is buffered.
+// `server/discover` is answered at once with the legacy JSON-RPC error the
+// pinned engines return for it (-32602, #71): a dual-era client MAY wait for
+// that answer before it sends initialize (Antigravity does), and the MCP
+// 2026-07-28 backward-compatibility rule says that any error other than
+// UnsupportedProtocolVersionError (-32022) marks a legacy server, so the
+// client falls back to initialize, which resolves the artifact directory and
+// starts the backend. The probe line stays buffered and is replayed to the
+// backend once it is up, exactly as before; its late answer is then consumed
+// instead of relayed, because the client already has its one answer under that
+// id. Any *other* request before initialize comes from a client that will
+// never give us roots: the safe plugin-data default is used, the backend
+// starts, and the request is replayed exactly as before.
+const deferredStart = { lines: [], started: false, discoverAnswered: new Set() };
+
+// The broker's synthetic answer to a `server/discover` probe that arrived while
+// the artifact directory is unresolved (#71). The pinned @modelcontextprotocol/sdk
+// (1.32.3) has no server/discover method and no DiscoverResult, so there is no
+// real result shape to answer with; the legacy JSON-RPC error -32602 ("Invalid
+// params") is what the pinned engines themselves return for the probe, and the
+// answer the live 2026-era client already falls back on. It must never be
+// -32022 (UnsupportedProtocolVersionError), which would tell the client the
+// server is modern and must not fall back to initialize.
+const DISCOVER_LEGACY_ERROR = Object.freeze({
+  code: -32602,
+  message: 'server/discover is not supported by this server; use the classic initialize handshake.',
+});
 
 function outputDirUnresolved() {
   return !outputDirState.resolved;
@@ -4493,6 +4513,27 @@ function replayBufferedClientLines() {
     }
     if (message.method === undefined && message.id === ROOTS_PROBE_ID) {
       handleClientRootsAnswer(message);
+      continue;
+    }
+    if (
+      message.method === 'server/discover' &&
+      message.id !== undefined &&
+      message.id !== null &&
+      deferredStart.discoverAnswered.has(message.id)
+    ) {
+      // Already answered by the broker while the backend was down (#71): the
+      // line is relayed byte-for-byte as before, and its answer is consumed
+      // (marked replay) so the client never gets a second answer under this id.
+      deferredStart.discoverAnswered.delete(message.id);
+      state.pendingRequests.set(message.id, {
+        method: 'server/discover',
+        cursor: undefined,
+        sentAt: Date.now(),
+        replay: true,
+      });
+      if (!forwardToBackend(line)) {
+        state.pendingRequests.delete(message.id);
+      }
       continue;
     }
     handleClientRequest(message, line);
@@ -4559,6 +4600,20 @@ function beginDeferredStartWithoutRoots(method) {
   };
   log(`artifact directory from plugin data ("${String(method)}" arrived before initialize)`);
   startBackendIfNeeded();
+}
+
+// Answer a `server/discover` request while the artifact directory is still
+// unresolved, mirroring synthesizeInitialize() for the handshake: the client
+// gets one legacy-shaped error at once instead of a probe buffered until
+// initialize arrives (#71). The request line itself stays in the deferred
+// buffer, and its id is remembered so the replayed copy's answer is consumed.
+function answerDeferredDiscover(message) {
+  deferredStart.discoverAnswered.add(message.id);
+  log(
+    `server/discover answered by the broker while the artifact directory is pending ` +
+      `(id ${JSON.stringify(message.id)}, error ${DISCOVER_LEGACY_ERROR.code}); the client falls back to initialize`,
+  );
+  sendError(message.id, DISCOVER_LEGACY_ERROR.code, DISCOVER_LEGACY_ERROR.message);
 }
 
 function metaToolList() {
@@ -7073,7 +7128,13 @@ readline
         return;
       }
       const isRequest = typeof message.method === 'string' && message.id !== undefined && message.id !== null;
-      if (isRequest && message.method !== 'server/discover') {
+      if (isRequest && message.method === 'server/discover') {
+        // A 2026-era client MAY wait for this answer before initialize (#71):
+        // answer it now, keep the line buffered for the backend replay.
+        answerDeferredDiscover(message);
+        return;
+      }
+      if (isRequest) {
         // No initialize is coming (or this client never sends one): the
         // plugin-data default is all that can be chosen, and the backend must
         // start now to answer this request as before.
