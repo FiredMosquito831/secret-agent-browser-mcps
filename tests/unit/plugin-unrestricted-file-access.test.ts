@@ -88,8 +88,8 @@ describe('the setting is declared and documented as a security trade-off', () =>
     expect(envReferences(readEnv('cloakbrowser'))).toHaveLength(37);
 
     const camoufoxKeys = Object.keys(readPlugin('camoufox').userConfig);
-    expect(camoufoxKeys).toHaveLength(23);
-    expect(envReferences(readEnv('camoufox'))).toHaveLength(23);
+    expect(camoufoxKeys).toHaveLength(24);
+    expect(envReferences(readEnv('camoufox'))).toHaveLength(24);
   });
 
   it('documents the trade-off in both plugin READMEs', () => {
@@ -143,9 +143,10 @@ describe('launcher child environment', () => {
         PLAYWRIGHT_MCP_HEADLESS: 'false',
         PATH: 'C:/Windows/System32',
         // 2.14.1 always writes the server-heartbeat deadline (0 = disabled):
-        // the wrapper's own 5 s default must never apply by omission. Every
-        // other key here is the 2.9.5 reference, unchanged.
+        // the wrapper's own 5 s default must never apply by omission.
         PLAYWRIGHT_MCP_PING_TIMEOUT_MS: '0',
+        // 2.31.3 enables humanize on Camoufox with default true.
+        CLOAK_PLAYWRIGHT_MCP_HUMANIZE: 'true',
       },
       kameleo: {
         CLAUDE_PLUGIN_DATA: 'D:/scratch/plugin-data',

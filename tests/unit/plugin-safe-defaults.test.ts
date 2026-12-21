@@ -611,7 +611,7 @@ describe('every userConfig key has a documented row (a new key cannot be added s
         readFileSync(path.join(repoRoot, 'plugins', name, '.claude-plugin', 'plugin.json'), 'utf8'),
       ) as { userConfig: Record<string, unknown> };
       const keys = Object.keys(manifest.userConfig);
-      expect(keys.length).toBe(name === 'cloakbrowser' ? 36 : 23);
+      expect(keys.length).toBe(name === 'cloakbrowser' ? 36 : 24);
       const unrowed = keys.filter(
         (key) => !PROFILE_KEYS.includes(key) && !LAUNCHER_KEYS.includes(key) && ELSEWHERE[key] === undefined,
       );

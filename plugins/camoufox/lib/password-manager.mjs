@@ -1112,6 +1112,36 @@ async function applyCamoufoxOverlayLocked(options) {
       writeFileAtomic(overlayPolicyPath(target), managedText);
     }
 
+    if (
+      verifiedForThisKey &&
+      !markerVerified &&
+      marker !== null &&
+      typeof marker === 'object' &&
+      readOverlayMarker(target).state === 'ours'
+    ) {
+      // An earlier verified shared record matched this key while overlay.json
+      // still lacked verifiedAt. Persist verifiedAt atomically into our marker
+      // so overlay.json and password-manager.json agree even if the shared
+      // status record is later overwritten.
+      const persistedVerifiedAt =
+        nonEmptyString(earlier?.verifiedAt) && Number.isFinite(Date.parse(earlier.verifiedAt))
+          ? earlier.verifiedAt
+          : timestamp();
+      const updatedMarker = { ...marker, verifiedAt: persistedVerifiedAt };
+      try {
+        writeFileAtomic(
+          path.join(target, OVERLAY_MARKER_FILENAME),
+          `${JSON.stringify(updatedMarker, null, 2)}\n`,
+        );
+        marker = updatedMarker;
+      } catch (persistError) {
+        log(
+          `camoufox overlay: could not persist verifiedAt to ${OVERLAY_MARKER_FILENAME} ` +
+            `(${persistError instanceof Error ? persistError.message : String(persistError)}).`,
+        );
+      }
+    }
+
     // The one-time search migration runs only when the overlay's search
     // transform is actually in this document (searchActive), before the wrapper
     // and therefore Firefox start, so the browser rebuilds the stock list from

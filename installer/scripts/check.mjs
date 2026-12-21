@@ -50,7 +50,7 @@ const camoufox = JSON.parse(await read(join(repo, 'plugins', 'camoufox', '.claud
 const mcp = JSON.parse(await read(join(repo, 'plugins', 'cloakbrowser', '.mcp.json')));
 const configKeys = Object.keys(cloak.userConfig);
 assert.equal(configKeys.length, 36);
-assert.equal(Object.keys(camoufox.userConfig).length, 23);
+assert.equal(Object.keys(camoufox.userConfig).length, 24);
 const envValues = Object.values(mcp.cloakbrowser.env).map(String);
 const placeholderKeys = envValues
   .map((value) => /^\$\{user_config\.([^}]+)\}$/.exec(value)?.[1])
@@ -113,5 +113,5 @@ assert.equal(bundled.status, 0, `bundle check failed: ${bundled.stdout}${bundled
 process.stdout.write(bundled.stdout);
 
 process.stdout.write(
-  `installer check: ok (name/version, 2 bins, ${Object.keys(manifest.dependencies).length} deps, schema 36/23 + ${new Set(placeholderKeys).size} mappings + ${envValues.length - placeholderKeys.length} env pins, ${files.length} source files, vendored hash match)\n`,
+  `installer check: ok (name/version, 2 bins, ${Object.keys(manifest.dependencies).length} deps, schema 36/24 + ${new Set(placeholderKeys).size} mappings + ${envValues.length - placeholderKeys.length} env pins, ${files.length} source files, vendored hash match)\n`,
 );

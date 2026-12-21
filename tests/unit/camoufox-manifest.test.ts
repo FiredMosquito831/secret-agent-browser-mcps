@@ -64,7 +64,7 @@ const mcpConfig = JSON.parse(readFileSync(mcpConfigPath, 'utf8')) as {
   cloakbrowser: { env: Record<string, string> };
 };
 
-// The four canonical tools camoufox-playwright-mcp 0.1.5 does not implement,
+// The four canonical tools camoufox-playwright-mcp 0.1.6 does not implement,
 // plus browser_pdf_save, which it lists but cannot run on Firefox.
 const UNAVAILABLE_TOOLS = [
   'browser_annotate',
@@ -75,7 +75,6 @@ const UNAVAILABLE_TOOLS = [
 ];
 
 const IGNORED_SETTINGS = [
-  'humanize',
   'human_preset',
   'release_channel',
   'geoip_proxy_match',
@@ -150,6 +149,21 @@ describe('camoufox engine manifest', () => {
 
   it('names the settings the Camoufox engine cannot honour', () => {
     expect(manifest.ignoredSettings).toEqual(IGNORED_SETTINGS);
+    expect(manifest.ignoredSettings).not.toContain('humanize');
+    expect(manifest.ignoredSettings).toContain('human_preset');
+  });
+
+  it('exposes humanize (default true) in the camoufox plugin manifest and .mcp.json', () => {
+    const camoufoxPlugin = JSON.parse(
+      readFileSync(path.join(repoRoot, 'plugins', 'camoufox', '.claude-plugin', 'plugin.json'), 'utf8'),
+    ) as { userConfig: Record<string, { type?: string; default?: unknown }> };
+    const camoufoxMcp = JSON.parse(
+      readFileSync(path.join(repoRoot, 'plugins', 'camoufox', '.mcp.json'), 'utf8'),
+    ) as { camoufox: { env: Record<string, string> } };
+    expect(camoufoxPlugin.userConfig.humanize).toBeDefined();
+    expect(camoufoxPlugin.userConfig.humanize.type).toBe('boolean');
+    expect(camoufoxPlugin.userConfig.humanize.default).toBe(true);
+    expect(camoufoxMcp.camoufox.env.CLOAK_PLAYWRIGHT_MCP_HUMANIZE).toBe('${user_config.humanize}');
   });
 
   it('pins the wrapper package and the browser build in .mcp.json', () => {

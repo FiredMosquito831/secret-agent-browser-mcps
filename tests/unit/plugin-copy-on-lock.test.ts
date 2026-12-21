@@ -380,7 +380,7 @@ describe('copy_contents, profile_lifetime and seat_limit settings', () => {
         profile_lifetime: { options: ['browser', 'server'], default: 'browser' },
       },
     };
-    const counts: Record<string, number> = { cloakbrowser: 36, camoufox: 23 };
+    const counts: Record<string, number> = { cloakbrowser: 36, camoufox: 24 };
     for (const [name, settings] of Object.entries(expected)) {
       const manifest = JSON.parse(
         readFileSync(path.join(repoRoot, 'plugins', name, '.claude-plugin', 'plugin.json'), 'utf8'),
