@@ -207,7 +207,10 @@ export async function main(argv = process.argv.slice(2), io) {
         .command('install <harness>')
         .description('Write this product entry into a harness config.')
         .option('--engine <id>', 'engine id (default: cloak)')
-        .option('--allow-claude-plugin-data', 'allow installing inside ~/.claude/plugins/data (not recommended)')
+        .option(
+          '--allow-claude-plugin-data',
+          'allow installing inside ~/.claude/plugins/data (not recommended)',
+        )
         .option('--config <key=value>', 'document-settable setting (repeatable)', collect, [])
         .option('--node <path>', 'node executable recorded in the entry (default: node)')
         .option('--dry-run', 'print the plan and write nothing'),

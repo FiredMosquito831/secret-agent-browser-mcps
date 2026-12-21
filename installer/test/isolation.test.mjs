@@ -10,7 +10,10 @@ test('isInsideClaudePluginData detects nested plugin data paths on POSIX and Win
   const home = 'C:\\Users\\alice';
   const ctx = { homedir: home, platform: 'win32', env: {}, cwd: home };
   assert.equal(isInsideClaudePluginData('C:\\Users\\alice\\.claude\\plugins\\data', ctx), true);
-  assert.equal(isInsideClaudePluginData('c:/users/alice/.claude/plugins/data/camoufox-cloakbrowser-mcp', ctx), true);
+  assert.equal(
+    isInsideClaudePluginData('c:/users/alice/.claude/plugins/data/camoufox-cloakbrowser-mcp', ctx),
+    true,
+  );
   assert.equal(isInsideClaudePluginData('C:\\Users\\alice\\.secret-agent-browser-mcps', ctx), false);
   assert.equal(isInsideClaudePluginData('C:\\Users\\alice\\.claude\\plugins\\data2', ctx), false);
 });
