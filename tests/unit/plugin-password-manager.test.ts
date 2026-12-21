@@ -3489,3 +3489,173 @@ describe('the broker report', () => {
     }
   }, 30_000);
 });
+
+describe('2.30.0 hardening regressions', () => {
+  it('includes sessionstore.jsonlz4 in camoufox identityCopy.keep', () => {
+    const manifest = JSON.parse(
+      readFileSync(path.join(universalDir, 'engines', 'camoufox.json'), 'utf8'),
+    ) as { identityCopy: { keep: string[] } };
+    expect(manifest.identityCopy.keep).toContain('sessionstore.jsonlz4');
+  });
+
+  it('patch-omni guards SimpleChannel/Runtime loadSubScript calls once and is idempotent', () => {
+    const root = tempRoot('patch-omni-');
+    const srcOmni = path.join(root, 'src-omni.ja');
+    const dstOmni = path.join(root, 'dst-omni.ja');
+    const secondOmni = path.join(root, 'second-omni.ja');
+    const bootstrap = path.join(universalDir, 'camoufox_bootstrap.py');
+    const python = process.platform === 'win32' ? 'python' : 'python3';
+    const makeZip = spawnSync(
+      python,
+      [
+        '-I',
+        '-c',
+        [
+          'import sys, zipfile',
+          'with zipfile.ZipFile(sys.argv[1], "w") as z:',
+          '    z.writestr("modules/juggler/content/main.js", "Services.scriptloader.loadSubScript(\'resource://gre/modules/juggler/SimpleChannel.js\');\\nServices.scriptloader.loadSubScript(\'resource://gre/modules/juggler/content/Runtime.js\');\\n")',
+          '    z.writestr("modules/juggler/components/Juggler.js", "Services.scriptloader.loadSubScript(\'resource://gre/modules/juggler/SimpleChannel.js\');\\n")',
+          '    z.writestr("other.txt", "unchanged")',
+        ].join('\n'),
+        srcOmni,
+      ],
+      { encoding: 'utf8' },
+    );
+    expect(makeZip.status).toBe(0);
+
+    const first = spawnSync(python, ['-I', bootstrap, 'patch-omni', srcOmni, dstOmni], {
+      encoding: 'utf8',
+    });
+    expect(first.status).toBe(0);
+    expect(JSON.parse(first.stdout.trim())).toEqual({ patched: true, changed: 3 });
+
+    const verify = spawnSync(
+      python,
+      [
+        '-I',
+        '-c',
+        [
+          'import sys, zipfile',
+          'with zipfile.ZipFile(sys.argv[1], "r") as z:',
+          '    m = z.read("modules/juggler/content/main.js").decode()',
+          '    j = z.read("modules/juggler/components/Juggler.js").decode()',
+          '    o = z.read("other.txt").decode()',
+          'assert "typeof SimpleChannel === \'undefined\'" in m',
+          'assert "typeof Runtime === \'undefined\'" in m',
+          'assert "typeof SimpleChannel === \'undefined\'" in j',
+          'assert o == "unchanged"',
+        ].join('\n'),
+        dstOmni,
+      ],
+      { encoding: 'utf8' },
+    );
+    expect(verify.status).toBe(0);
+
+    const second = spawnSync(python, ['-I', bootstrap, 'patch-omni', dstOmni, secondOmni], {
+      encoding: 'utf8',
+    });
+    expect(second.status).toBe(0);
+    expect(JSON.parse(second.stdout.trim())).toEqual({ patched: false, changed: 0 });
+    expect(existsSync(secondOmni)).toBe(false);
+  });
+
+  it('keeps overlay mode hardlink with a patched omni.ja and detects source changes', () => {
+    const fixture = buildFixture({ extraFiles: { 'omni.ja': 'original-omni-bytes' } });
+    const tempDir = `${fixture.target}.tmp-patched`;
+    const marker = overlays.createOverlay({
+      sourceDir: fixture.buildDir,
+      tempDir,
+      probePolicyText: PROBE_TEXT,
+      markerBase: markerBase(fixture),
+      patchOmni: (_src: string, dst: string) => {
+        writeFileSync(dst, 'patched-omni-bytes-longer');
+        return true;
+      },
+    } as Record<string, unknown>);
+    expect(marker.mode).toBe('hardlink');
+    const omniEntry = marker.files.find((entry) => entry.name === 'omni.ja') as
+      (OverlayMarker['files'][number] & { patched?: boolean; sourceSize?: number }) | undefined;
+    expect(omniEntry?.link).toBe(false);
+    expect(omniEntry?.patched).toBe(true);
+    expect(omniEntry?.sourceSize).toBe(Buffer.byteLength('original-omni-bytes'));
+
+    writeFileSync(overlays.overlayPolicyPath(tempDir), MANAGED_TEXT);
+    const ok = overlays.inspectOverlay({
+      target: tempDir,
+      marker,
+      sourceDir: fixture.buildDir,
+      sourcePolicyHash: library.sha256(BUILD_POLICY_TEXT),
+      managedPolicyHash: library.sha256(MANAGED_TEXT),
+      probePolicyHash: library.sha256(PROBE_TEXT),
+    });
+    expect(ok).toEqual({ ok: true, reason: null, needsFinalPolicy: false });
+
+    writeFileSync(path.join(fixture.buildDir, 'omni.ja'), 'updated-source-omni-bytes!');
+    const changed = overlays.inspectOverlay({
+      target: tempDir,
+      marker,
+      sourceDir: fixture.buildDir,
+      sourcePolicyHash: library.sha256(BUILD_POLICY_TEXT),
+      managedPolicyHash: library.sha256(MANAGED_TEXT),
+      probePolicyHash: library.sha256(PROBE_TEXT),
+    });
+    expect(changed.ok).toBe(false);
+    expect(changed.reason).toContain('omni.ja');
+  });
+
+  it('prefers the launcher [camoufox-overlay-result] marker over a poisoned shared status file', async () => {
+    const root = tempRoot('per-backend-overlay-result-');
+    const plugin = createStubPlugin(root);
+    const dataDir = path.join(root, 'data');
+    const { record: ownRecord } = appliedRecord(root, MANAGED_TEXT, {
+      passwordOn: true,
+      searchSource: 'overlay',
+      searchDefault: 'Google',
+    });
+    // Overwrite the shared file with a blocked record from another session.
+    library.writePasswordPolicyRecord(dataDir, {
+      version: 1,
+      engine: 'camoufox',
+      status: 'blocked-by-overlay',
+      failure: 'busy',
+      overlay: null,
+      policyFile: null,
+      searchSource: 'blocked',
+      note: 'another session hit busy',
+      checkedAt: '2026-12-21T00:00:00Z',
+    });
+    // Emit this launcher generation's own applied record on stderr before serving.
+    const prefix = `process.stderr.write(${JSON.stringify(`[camoufox-overlay-result] ${JSON.stringify(ownRecord)}\n`)});\n`;
+    writeFileSync(path.join(plugin, 'launch-camoufox.mjs'), `${prefix}${STUB_SOURCE}`);
+
+    const session = startBroker({
+      pluginDir: plugin,
+      dataDir,
+      engine: 'camoufox',
+      env: { STEALTH_PASSWORD_MANAGER: 'true' },
+    });
+    await initialize(session);
+    const capabilities = await payload(session, 'browser_capabilities');
+    expect(capabilities.passwordManagerSource).toBe('overlay');
+    expect(capabilities.passwordManagerEnabled).toBe(true);
+    expect(capabilities.searchEnginesSource).toBe('overlay');
+    expect(capabilities.searchEnginesDefault).toBe('Google');
+  }, 30_000);
+
+  it('adds the disposable-copy warning to initialize.instructions under session isolation', async () => {
+    const root = tempRoot('disposable-copy-note-');
+    const plugin = createStubPlugin(root);
+    const dataDir = path.join(root, 'data');
+    const session = startBroker({
+      pluginDir: plugin,
+      dataDir,
+      engine: 'camoufox',
+      env: { STEALTH_PROFILE_ISOLATION: 'session' },
+    });
+    const init = await initialize(session);
+    const instructions = String((init.result as { instructions?: string } | undefined)?.instructions ?? '');
+    expect(instructions).toContain(
+      'Running on a disposable copy of the base profile; new logins and cookies made in this session will be discarded on close.',
+    );
+  }, 30_000);
+});
