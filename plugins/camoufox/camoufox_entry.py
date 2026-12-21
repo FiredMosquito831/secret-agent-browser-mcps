@@ -1047,8 +1047,7 @@ def main() -> None:
         _start_parent_watchdog_safely()
     _apply_identity_safely()
     _apply_password_manager_safely()
-    if sys.platform == 'win32':
-        _apply_windows_no_launcher_safely()
+    _apply_windows_no_launcher_safely()
     from camoufox_playwright_mcp.cli import main as wrapper_main
 
     wrapper_main()
