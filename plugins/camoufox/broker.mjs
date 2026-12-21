@@ -3860,7 +3860,12 @@ function currentEngineProfileLock() {
     return state.profile.engineLock;
   }
   try {
-    return readEngineProfileLock(dir, state.engine.profileLock);
+    const fresh = readEngineProfileLock(dir, state.engine.profileLock);
+    // Preserve startup refusal remediation text when the lock state has not changed.
+    if (fresh.state === state.profile.engineLock.state && state.profile.engineLock.fix !== undefined) {
+      return { ...fresh, fix: fresh.fix ?? state.profile.engineLock.fix };
+    }
+    return fresh;
   } catch {
     return state.profile.engineLock;
   }
