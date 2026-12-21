@@ -467,7 +467,7 @@ describe('password_manager in the shipped manifests', () => {
         version: string;
         userConfig: Record<string, { type?: string; default?: unknown; description?: string }>;
       };
-      expect(plugin.version).toBe('2.31.1');
+      expect(plugin.version).toBe('2.31.2');
       const setting = plugin.userConfig.password_manager;
       expect(setting, `${name} declares password_manager`).toBeDefined();
       expect(setting.type).toBe('boolean');
@@ -550,7 +550,7 @@ describe('password_manager in the shipped manifests', () => {
       expect(readme).toContain('search.json.mozlz4');
     }
     expect(readFileSync(path.join(universalDir, 'README.md'), 'utf8')).toContain('native-unavailable');
-    expect(readFileSync(path.join(camoufoxDir, 'README.md'), 'utf8')).toContain('**2.31.1**');
+    expect(readFileSync(path.join(camoufoxDir, 'README.md'), 'utf8')).toContain('**2.31.2**');
   });
 });
 
@@ -3507,57 +3507,65 @@ describe('2.30.0 hardening regressions', () => {
     }
   });
 
-  it('patch-omni guards SimpleChannel/Runtime loadSubScript calls once and is idempotent', () => {
+  it('patch-omni guards loadSubScript calls and patches TargetRegistry.js once (idempotent)', () => {
     const root = tempRoot('patch-omni-');
     const srcOmni = path.join(root, 'src-omni.ja');
     const dstOmni = path.join(root, 'dst-omni.ja');
     const secondOmni = path.join(root, 'second-omni.ja');
+    const makeScript = path.join(root, 'make_omni.py');
+    const verifyScript = path.join(root, 'verify_omni.py');
     const bootstrap = path.join(universalDir, 'camoufox_bootstrap.py');
     const python = process.platform === 'win32' ? 'python' : 'python3';
-    const makeZip = spawnSync(
-      python,
+
+    writeFileSync(
+      makeScript,
       [
-        '-I',
-        '-c',
-        [
-          'import sys, zipfile',
-          'with zipfile.ZipFile(sys.argv[1], "w") as z:',
-          '    z.writestr("modules/juggler/content/main.js", "Services.scriptloader.loadSubScript(\'resource://gre/modules/juggler/SimpleChannel.js\');\\nServices.scriptloader.loadSubScript(\'resource://gre/modules/juggler/content/Runtime.js\');\\n")',
-          '    z.writestr("modules/juggler/components/Juggler.js", "Services.scriptloader.loadSubScript(\'resource://gre/modules/juggler/SimpleChannel.js\');\\n")',
-          '    z.writestr("other.txt", "unchanged")',
-        ].join('\n'),
-        srcOmni,
-      ],
-      { encoding: 'utf8' },
+        'import sys, zipfile',
+        'target_registry = """  async _newPageInternal({browserContextId}) {',
+        '    const browserContext = this.browserContextForId(browserContextId);',
+        '    const features = "chrome,dialog=no,all";',
+        "    const window = Services.ww.openWindow(null, AppConstants.BROWSER_CHROME_URL, '_blank', features, args);",
+        '  }"""',
+        'with zipfile.ZipFile(sys.argv[1], "w") as z:',
+        '    z.writestr("modules/juggler/content/main.js", "Services.scriptloader.loadSubScript(\'resource://gre/modules/juggler/SimpleChannel.js\');\\nServices.scriptloader.loadSubScript(\'resource://gre/modules/juggler/content/Runtime.js\');\\n")',
+        '    z.writestr("modules/juggler/components/Juggler.js", "Services.scriptloader.loadSubScript(\'resource://gre/modules/juggler/SimpleChannel.js\');\\n")',
+        '    z.writestr("modules/juggler/TargetRegistry.js", target_registry + "\\n")',
+        '    z.writestr("other.txt", "unchanged")',
+        '',
+      ].join('\n'),
     );
+    const makeZip = spawnSync(python, ['-I', makeScript, srcOmni], { encoding: 'utf8' });
     expect(makeZip.status).toBe(0);
 
     const first = spawnSync(python, ['-I', bootstrap, 'patch-omni', srcOmni, dstOmni], {
       encoding: 'utf8',
     });
     expect(first.status).toBe(0);
-    expect(JSON.parse(first.stdout.trim())).toEqual({ patched: true, changed: 3 });
+    expect(JSON.parse(first.stdout.trim())).toEqual({ patched: true, changed: 4 });
 
-    const verify = spawnSync(
-      python,
+    writeFileSync(
+      verifyScript,
       [
-        '-I',
-        '-c',
-        [
-          'import sys, zipfile',
-          'with zipfile.ZipFile(sys.argv[1], "r") as z:',
-          '    m = z.read("modules/juggler/content/main.js").decode()',
-          '    j = z.read("modules/juggler/components/Juggler.js").decode()',
-          '    o = z.read("other.txt").decode()',
-          'assert "typeof SimpleChannel === \'undefined\'" in m',
-          'assert "typeof Runtime === \'undefined\'" in m',
-          'assert "typeof SimpleChannel === \'undefined\'" in j',
-          'assert o == "unchanged"',
-        ].join('\n'),
-        dstOmni,
-      ],
-      { encoding: 'utf8' },
+        'import sys, zipfile',
+        'with zipfile.ZipFile(sys.argv[1], "r") as z:',
+        '    m = z.read("modules/juggler/content/main.js").decode()',
+        '    j = z.read("modules/juggler/components/Juggler.js").decode()',
+        '    tr = z.read("modules/juggler/TargetRegistry.js").decode()',
+        '    o = z.read("other.txt").decode()',
+        'assert "typeof SimpleChannel === \'undefined\'" in m',
+        'assert "typeof Runtime === \'undefined\'" in m',
+        'assert "typeof SimpleChannel === \'undefined\'" in j',
+        'assert ".juggler-open-new-window" in tr',
+        'assert "Services.dirsvc.get(\'ProfD\', Ci.nsIFile)" in tr',
+        'assert "getZOrderDOMWindowEnumerator" in tr',
+        'assert "getEnumerator(\'navigator:browser\')" in tr',
+        'assert "existingWindow.gBrowser.addTab(\'about:blank\'" in tr',
+        'assert "Services.ww.openWindow(null, AppConstants.BROWSER_CHROME_URL" in tr',
+        'assert o == "unchanged"',
+        '',
+      ].join('\n'),
     );
+    const verify = spawnSync(python, ['-I', verifyScript, dstOmni], { encoding: 'utf8' });
     expect(verify.status).toBe(0);
 
     const second = spawnSync(python, ['-I', bootstrap, 'patch-omni', dstOmni, secondOmni], {
@@ -3566,6 +3574,171 @@ describe('2.30.0 hardening regressions', () => {
     expect(second.status).toBe(0);
     expect(JSON.parse(second.stdout.trim())).toEqual({ patched: false, changed: 0 });
     expect(existsSync(secondOmni)).toBe(false);
+    expect(overlays.OVERLAY_FORMAT).toBe(3);
+  });
+
+  it('camoufox_entry patches browser_tabs with target enum, sentinel lifecycle, lock, and startup cleanup', () => {
+    const root = tempRoot('tabs-target-');
+    const profileDir = path.join(root, 'profile');
+    mkdirSync(profileDir, { recursive: true });
+    const script = path.join(root, 'test_tabs_target.py');
+    const entryDir = universalDir;
+    const python = process.platform === 'win32' ? 'python' : 'python3';
+
+    writeFileSync(
+      script,
+      [
+        'import asyncio',
+        'import dataclasses',
+        'import inspect',
+        'import os',
+        'import sys',
+        'import types',
+        'import typing',
+        '',
+        `sys.path.insert(0, ${JSON.stringify(entryDir)})`,
+        `profile_dir = ${JSON.stringify(profileDir)}`,
+        'sentinel_path = os.path.join(profile_dir, ".juggler-open-new-window")',
+        '',
+        '# Build minimal fake camoufox_playwright_mcp modules matching real Tool/param contract.',
+        'root_pkg = types.ModuleType("camoufox_playwright_mcp")',
+        'backend_pkg = types.ModuleType("camoufox_playwright_mcp.backend")',
+        'bb_mod = types.ModuleType("camoufox_playwright_mcp.backend.browser_backend")',
+        'bb_mod._format_exception = lambda exc: str(exc)',
+        'tab_mod = types.ModuleType("camoufox_playwright_mcp.backend.tab")',
+        'tab_mod._is_aborted_navigation_error = lambda err: False',
+        'class Tab:',
+        '    async def _title_or_empty(self):',
+        '        return "ok"',
+        'tab_mod.Tab = Tab',
+        'tool_mod = types.ModuleType("camoufox_playwright_mcp.backend.tool")',
+        '@dataclasses.dataclass(frozen=True, slots=True)',
+        'class ToolParameter:',
+        '    name: str',
+        '    annotation: object',
+        '    default: object = inspect.Parameter.empty',
+        '    description: str | None = None',
+        '    hidden: bool = False',
+        '@dataclasses.dataclass(frozen=True, slots=True)',
+        'class Tool:',
+        '    name: str',
+        '    capability: str',
+        '    handler: object',
+        '    parameters: tuple = ()',
+        '    title: str | None = None',
+        '    description: str | None = None',
+        'def param(name, annotation, default=inspect.Parameter.empty, *, description=None, hidden=False):',
+        '    return ToolParameter(name=name, annotation=annotation, default=default, description=description, hidden=hidden)',
+        'tool_mod.Tool = Tool',
+        'tool_mod.ToolParameter = ToolParameter',
+        'tool_mod.param = param',
+        '',
+        'events = []',
+        'async def orig_handle_tabs(context, params, response):',
+        '    exists = os.path.exists(sentinel_path)',
+        '    events.append((params.get("action"), params.get("target"), exists))',
+        '    if params.get("url") == "raise":',
+        '        raise RuntimeError("boom")',
+        '    if params.get("url") == "slow":',
+        '        await asyncio.sleep(0.05)',
+        '    response.add_text_result("ok")',
+        '',
+        'tabs_mod = types.ModuleType("camoufox_playwright_mcp.backend.tools.tabs")',
+        'tabs_mod._handle_tabs = orig_handle_tabs',
+        'orig_tool = Tool(',
+        '    name="browser_tabs",',
+        '    capability="core-tabs",',
+        '    parameters=(param("action", typing.Literal["list", "new", "close", "select"]), param("index", int | None, None), param("url", str | None, None)),',
+        '    handler=orig_handle_tabs,',
+        '    title="Manage tabs",',
+        '    description="List, create, close, or select a browser tab.",',
+        ')',
+        'tabs_mod.tabs_tools = [orig_tool]',
+        'tools_mod = types.ModuleType("camoufox_playwright_mcp.backend.tools")',
+        'tools_mod.IMPLEMENTED_TOOLS = [orig_tool]',
+        '',
+        'for name, mod in [',
+        '    ("camoufox_playwright_mcp", root_pkg),',
+        '    ("camoufox_playwright_mcp.backend", backend_pkg),',
+        '    ("camoufox_playwright_mcp.backend.browser_backend", bb_mod),',
+        '    ("camoufox_playwright_mcp.backend.tab", tab_mod),',
+        '    ("camoufox_playwright_mcp.backend.tool", tool_mod),',
+        '    ("camoufox_playwright_mcp.backend.tools", tools_mod),',
+        '    ("camoufox_playwright_mcp.backend.tools.tabs", tabs_mod),',
+        ']:',
+        '    sys.modules[name] = mod',
+        '',
+        'import camoufox_entry as entry',
+        '',
+        '# 1. Startup cleanup removes stale sentinel.',
+        'with open(sentinel_path, "w", encoding="utf-8") as fh:',
+        '    fh.write("stale\\n")',
+        'assert entry.cleanup_stale_new_window_sentinel({"PLAYWRIGHT_MCP_USER_DATA_DIR": profile_dir}) is True',
+        'assert not os.path.exists(sentinel_path)',
+        'assert entry.cleanup_stale_new_window_sentinel({"PLAYWRIGHT_MCP_USER_DATA_DIR": profile_dir}) is False',
+        '',
+        '# 2. Patch is idempotent and upgrades both tabs_tools and IMPLEMENTED_TOOLS.',
+        'orig_tabs_list = tabs_mod.tabs_tools',
+        'orig_impl_list = tools_mod.IMPLEMENTED_TOOLS',
+        'entry._patch_wrapper_guards()',
+        'entry._patch_wrapper_guards()',
+        'assert tabs_mod.tabs_tools is orig_tabs_list',
+        'assert tools_mod.IMPLEMENTED_TOOLS is orig_impl_list',
+        'for t in (tabs_mod.tabs_tools[0], tools_mod.IMPLEMENTED_TOOLS[0]):',
+        '    assert t.title == "Manage tabs"',
+        '    assert "target=\'window\'" in (t.description or "")',
+        '    target_params = [p for p in t.parameters if p.name == "target"]',
+        '    assert len(target_params) == 1',
+        '    assert typing.get_args(target_params[0].annotation) == ("tab", "window")',
+        '    assert target_params[0].default == "tab"',
+        '',
+        'class Resp:',
+        '    def __init__(self): self.texts = []',
+        '    def add_text_result(self, text): self.texts.append(text)',
+        '',
+        'async def run():',
+        '    os.environ["PLAYWRIGHT_MCP_USER_DATA_DIR"] = profile_dir',
+        '    os.environ.pop("PLAYWRIGHT_MCP_ISOLATED", None)',
+        '    handler = tools_mod.IMPLEMENTED_TOOLS[0].handler',
+        '    # Default / tab never creates sentinel.',
+        '    r1 = Resp()',
+        '    await handler(None, {"action": "new"}, r1)',
+        '    assert events[-1] == ("new", None, False)',
+        '    # target="window" creates sentinel for the call and cleans it up.',
+        '    r2 = Resp()',
+        '    await handler(None, {"action": "new", "target": "window"}, r2)',
+        '    assert events[-1] == ("new", "window", True)',
+        '    assert not os.path.exists(sentinel_path)',
+        '    # Sentinel is cleaned up even when handler raises.',
+        '    try:',
+        '        await handler(None, {"action": "new", "target": "window", "url": "raise"}, Resp())',
+        '        raise AssertionError("expected RuntimeError")',
+        '    except RuntimeError:',
+        '        pass',
+        '    assert not os.path.exists(sentinel_path)',
+        '    # Concurrent window + tab calls serialize cleanly under the lock.',
+        '    events.clear()',
+        '    await asyncio.gather(',
+        '        handler(None, {"action": "new", "target": "window", "url": "slow"}, Resp()),',
+        '        handler(None, {"action": "new", "target": "tab"}, Resp()),',
+        '    )',
+        '    assert events == [("new", "window", True), ("new", "tab", False)]',
+        '    assert not os.path.exists(sentinel_path)',
+        '    # No profile dir appends fallback note and does not throw.',
+        '    os.environ.pop("PLAYWRIGHT_MCP_USER_DATA_DIR", None)',
+        '    r_noprofile = Resp()',
+        '    await handler(None, {"action": "new", "target": "window"}, r_noprofile)',
+        '    assert events[-1] == ("new", "window", False)',
+        '    assert any("requires a profile directory" in txt for txt in r_noprofile.texts)',
+        '',
+        'asyncio.run(run())',
+        'print("ok")',
+        '',
+      ].join('\n'),
+    );
+    const res = spawnSync(python, ['-I', script], { encoding: 'utf8' });
+    expect(res.status).toBe(0);
+    expect(res.stdout.trim()).toBe('ok');
   });
 
   it('keeps overlay mode hardlink with a patched omni.ja and detects source changes', () => {

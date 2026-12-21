@@ -249,7 +249,7 @@ def password_probe(binary: str) -> dict:
 
 
 def patch_omni_juggler(src: str, dst: str) -> dict:
-    """Guard Juggler's ``loadSubScript`` calls in a copy of ``omni.ja``.
+    """Guard Juggler's ``loadSubScript`` calls and enable same-window tabs in ``omni.ja``.
 
     Camoufox 156 ships ``modules/juggler/content/main.js`` and
     ``modules/juggler/components/Juggler.js`` calling ``loadSubScript`` on
@@ -260,9 +260,101 @@ def patch_omni_juggler(src: str, dst: str) -> dict:
     channel. Guarding those calls with ``typeof ... === 'undefined'`` fixes the
     race inside the plugin-owned overlay without modifying the stock build or
     any profile preference.
+
+    In addition, ``modules/juggler/TargetRegistry.js`` unconditionally calls
+    ``Services.ww.openWindow(...)`` inside ``_newPageInternal``. Patching it
+    checks a one-shot ``ProfD/.juggler-open-new-window`` sentinel first; when
+    absent it reuses the most recent non-closed, non-popup ``navigator:browser``
+    window matching ``browserContext.userContextId`` via ``gBrowser.addTab(...)``
+    and falls back to the original ``Services.ww.openWindow(...)`` path when
+    forced, when no reusable window exists, or when ``addTab`` throws.
     """
     import os
     import zipfile
+
+    target_registry_old = (
+        '    const browserContext = this.browserContextForId(browserContextId);\n'
+        '    const features = "chrome,dialog=no,all";'
+    )
+    target_registry_new = (
+        '    const browserContext = this.browserContextForId(browserContextId);\n'
+        '    let forceNewWindow = false;\n'
+        '    try {\n'
+        "      const sentinel = Services.dirsvc.get('ProfD', Ci.nsIFile);\n"
+        "      sentinel.append('.juggler-open-new-window');\n"
+        '      if (sentinel.exists()) {\n'
+        '        sentinel.remove(false);\n'
+        '        forceNewWindow = true;\n'
+        '      }\n'
+        '    } catch (e) {}\n'
+        '    if (!forceNewWindow) {\n'
+        '      const desiredUserContextId = browserContext.userContextId || 0;\n'
+        '      const collectWindows = () => {\n'
+        '        const list = [];\n'
+        '        try {\n'
+        "          const zEnum = Services.wm.getZOrderDOMWindowEnumerator('navigator:browser', true);\n"
+        '          while (zEnum.hasMoreElements())\n'
+        '            list.push(zEnum.getNext());\n'
+        '        } catch (e) {}\n'
+        '        if (!list.length) {\n'
+        "          const fallbackEnum = Services.wm.getEnumerator('navigator:browser');\n"
+        '          while (fallbackEnum.hasMoreElements())\n'
+        '            list.push(fallbackEnum.getNext());\n'
+        '        }\n'
+        '        return list;\n'
+        '      };\n'
+        '      let selectedMatch = null;\n'
+        '      let anyMatch = null;\n'
+        '      for (const win of collectWindows()) {\n'
+        '        if (!win || win.closed || !win.gBrowser)\n'
+        '          continue;\n'
+        '        if (win.toolbar && win.toolbar.visible === false)\n'
+        '          continue;\n'
+        "        const chromeHidden = win.document?.documentElement?.getAttribute('chromehidden') || '';\n"
+        "        if (chromeHidden.includes('toolbar'))\n"
+        '          continue;\n'
+        '        const tabs = win.gBrowser.tabs || [];\n'
+        '        if (!tabs.some(t => this._browserToTarget.has(t.linkedBrowser)))\n'
+        '          continue;\n'
+        '        const selectedTab = win.gBrowser.selectedTab;\n'
+        '        if (selectedTab && (selectedTab.userContextId || 0) === desiredUserContextId) {\n'
+        '          selectedMatch = win;\n'
+        '          break;\n'
+        '        }\n'
+        '        if (!anyMatch && tabs.some(t => (t.userContextId || 0) === desiredUserContextId))\n'
+        '          anyMatch = win;\n'
+        '      }\n'
+        '      const existingWindow = selectedMatch || anyMatch;\n'
+        '      if (existingWindow) {\n'
+        '        let tab = null;\n'
+        '        try {\n'
+        "          tab = existingWindow.gBrowser.addTab('about:blank', {\n"
+        '            userContextId: browserContext.userContextId,\n'
+        '            triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),\n'
+        '            skipAnimation: true,\n'
+        '          });\n'
+        '        } catch (e) {\n'
+        '          tab = null;\n'
+        '        }\n'
+        '        if (tab && tab.linkedBrowser) {\n'
+        '          existingWindow.gBrowser.selectedTab = tab;\n'
+        '          const browser = tab.linkedBrowser;\n'
+        '          let target = this._browserToTarget.get(browser);\n'
+        '          while (!target) {\n'
+        '            await helper.awaitEvent(this, TargetRegistry.Events.TargetCreated);\n'
+        '            target = this._browserToTarget.get(browser);\n'
+        '          }\n'
+        '          browser.focus();\n'
+        '          if (browserContext.crossProcessCookie.settings.timezoneId) {\n'
+        '            if (await target.hasFailedToOverrideTimezone())\n'
+        "              throw new Error('Failed to override timezone');\n"
+        '          }\n'
+        '          return target.id();\n'
+        '        }\n'
+        '      }\n'
+        '    }\n'
+        '    const features = "chrome,dialog=no,all";'
+    )
 
     replacements = {
         'modules/juggler/content/main.js': [
@@ -280,6 +372,9 @@ def patch_omni_juggler(src: str, dst: str) -> dict:
                 "Services.scriptloader.loadSubScript('resource://gre/modules/juggler/SimpleChannel.js');",
                 "if (typeof SimpleChannel === 'undefined') Services.scriptloader.loadSubScript('resource://gre/modules/juggler/SimpleChannel.js');",
             ),
+        ],
+        'modules/juggler/TargetRegistry.js': [
+            (target_registry_old, target_registry_new),
         ],
     }
     changed = 0
