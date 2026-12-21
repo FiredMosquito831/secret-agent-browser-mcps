@@ -320,17 +320,29 @@ def patch_omni_juggler(src: str, dst: str) -> dict:
     return {'patched': True, 'changed': changed}
 
 
+def ensure_and_path(version: str) -> str:
+    """Ensure ``version`` is installed and return its launch executable in one process."""
+    installed = installed_build(version)
+    if installed is not None:
+        log(f'build {version} is already installed')
+        from camoufox.pkgman import launch_path
+
+        return launch_path(browser_path=installed.path)
+    ensure_build(version)
+    return binary_path(version)
+
+
 def main(argv: list[str]) -> int:
     # Camoufox prints download progress to stdout. Keep fd 1 for the path only by
     # pointing Python's stdout at stderr before anything imports camoufox.
     protocol_stdout = sys.stdout
     sys.stdout = sys.stderr
     try:
-        if len(argv) == 3 and argv[1] in ('ensure-build', 'binary-path'):
+        if len(argv) == 3 and argv[1] in ('ensure-build', 'binary-path', 'ensure-and-path'):
             version = normalize_version(argv[2])
             if argv[1] == 'ensure-build':
                 return ensure_build(version)
-            path = binary_path(version)
+            path = ensure_and_path(version) if argv[1] == 'ensure-and-path' else binary_path(version)
             protocol_stdout.write(f'{path}\n')
             protocol_stdout.flush()
             return 0
