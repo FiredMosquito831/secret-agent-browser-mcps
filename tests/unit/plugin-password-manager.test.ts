@@ -467,7 +467,7 @@ describe('password_manager in the shipped manifests', () => {
         version: string;
         userConfig: Record<string, { type?: string; default?: unknown; description?: string }>;
       };
-      expect(plugin.version).toBe('2.30.2');
+      expect(plugin.version).toBe('2.30.3');
       const setting = plugin.userConfig.password_manager;
       expect(setting, `${name} declares password_manager`).toBeDefined();
       expect(setting.type).toBe('boolean');
@@ -550,7 +550,7 @@ describe('password_manager in the shipped manifests', () => {
       expect(readme).toContain('search.json.mozlz4');
     }
     expect(readFileSync(path.join(universalDir, 'README.md'), 'utf8')).toContain('native-unavailable');
-    expect(readFileSync(path.join(camoufoxDir, 'README.md'), 'utf8')).toContain('**2.30.2**');
+    expect(readFileSync(path.join(camoufoxDir, 'README.md'), 'utf8')).toContain('**2.30.3**');
   });
 });
 
@@ -3236,9 +3236,10 @@ describe('the broker report', () => {
       expect(String(capabilities.passwordManagerRemediation)).toContain(
         'browser_close does not restart the launcher',
       );
-      // Stale leases were pruned; the live launcher's lease stays.
-      expect(existsSync(deadLease)).toBe(false);
-      expect(existsSync(corruptLease)).toBe(false);
+      // Status/capabilities are read-only: stale leases are excluded from the
+      // live count without mutating disk during a diagnostic read.
+      expect(existsSync(deadLease)).toBe(true);
+      expect(existsSync(corruptLease)).toBe(true);
       expect(existsSync(liveLease)).toBe(true);
       const status = await payload(session, 'browser_engine_status');
       expect(status.passwordManagerBlockingLeases).toBe(1);
