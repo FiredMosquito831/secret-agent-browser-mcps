@@ -1031,31 +1031,62 @@ export function isCamoufoxLauncherCommandLine(commandLine) {
   return typeof commandLine === 'string' && commandLine.toLowerCase().includes('launch-camoufox');
 }
 
-function defaultProcessInfo(pid) {
+export function isNodeProcessName(name) {
+  if (typeof name !== 'string' || name.trim() === '') {
+    return null;
+  }
+  const lower = name.trim().toLowerCase();
+  return lower === 'node.exe' || lower === 'node';
+}
+
+function normalizeProcessRow(parsed) {
+  if (parsed === null || typeof parsed !== 'object') {
+    return null;
+  }
+  return {
+    parentPid: Number.isInteger(parsed.parent) ? parsed.parent : Number(parsed.parent),
+    commandLine: typeof parsed.commandLine === 'string' ? parsed.commandLine : '',
+    name: typeof parsed.name === 'string' ? parsed.name : '',
+  };
+}
+
+function defaultProcessInfoBatch(pids) {
+  const unique = [...new Set(pids.filter((p) => Number.isInteger(p) && p > 0))];
+  const map = new Map();
+  if (unique.length === 0) {
+    return map;
+  }
   try {
+    const filter = unique.map((p) => `ProcessId=${p}`).join(' OR ');
     const script =
-      `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${Number(pid)}"; ` +
-      'if ($p) { [pscustomobject]@{ parent = [int64]$p.ParentProcessId; commandLine = [string]$p.CommandLine } | ' +
-      'ConvertTo-Json -Compress }';
+      `@(Get-CimInstance Win32_Process -Filter "${filter}") | ForEach-Object { ` +
+      '[pscustomobject]@{ pid = [int64]$_.ProcessId; parent = [int64]$_.ParentProcessId; ' +
+      'name = [string]$_.Name; commandLine = [string]$_.CommandLine } } | ConvertTo-Json -Compress';
     const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
       encoding: 'utf8',
       timeout: 8000,
       windowsHide: true,
     });
     if (result.status !== 0 || typeof result.stdout !== 'string' || result.stdout.trim() === '') {
-      return null;
+      return map;
     }
     const parsed = JSON.parse(result.stdout.trim());
-    if (parsed === null || typeof parsed !== 'object') {
-      return null;
+    const rows = Array.isArray(parsed) ? parsed : [parsed];
+    for (const row of rows) {
+      const pid = Number(row?.pid);
+      const info = normalizeProcessRow(row);
+      if (Number.isInteger(pid) && pid > 0 && info !== null) {
+        map.set(pid, info);
+      }
     }
-    return {
-      parentPid: Number.isInteger(parsed.parent) ? parsed.parent : Number(parsed.parent),
-      commandLine: typeof parsed.commandLine === 'string' ? parsed.commandLine : '',
-    };
   } catch {
-    return null;
+    return map;
   }
+  return map;
+}
+
+function defaultProcessInfo(pid) {
+  return defaultProcessInfoBatch([pid]).get(Number(pid)) ?? null;
 }
 
 function defaultRemove(file) {
@@ -1074,7 +1105,7 @@ export function sweepStaleRuntimeLeases(target, options = {}) {
     readFile = (file) => readFileSync(file, 'utf8'),
     remove = defaultRemove,
     isAlive = defaultPidAlive,
-    processInfo = defaultProcessInfo,
+    processInfo = null,
     killTree = (pid) => killProcessTree(pid, { log: options.log }),
     log = () => {},
     selfPid = process.pid,
@@ -1089,6 +1120,7 @@ export function sweepStaleRuntimeLeases(target, options = {}) {
   } catch {
     return result;
   }
+  const liveEntries = [];
   for (const name of [...names].sort()) {
     const match = RUNTIME_LEASE_PATTERN.exec(name);
     if (match === null) {
@@ -1116,12 +1148,48 @@ export function sweepStaleRuntimeLeases(target, options = {}) {
       }
       continue;
     }
-    const info = processInfo(pid);
-    if (info === null || typeof info.commandLine !== 'string' || info.commandLine === '') {
+    liveEntries.push({ name, file, lease, pid });
+  }
+  if (liveEntries.length === 0) {
+    return result;
+  }
+  // Batch all alive lease PIDs into one CIM query on Windows so N leases pay
+  // one PowerShell startup instead of N sequential calls.
+  const lookup =
+    typeof processInfo === 'function'
+      ? (pid) => processInfo(pid)
+      : (() => {
+          const batch = defaultProcessInfoBatch(liveEntries.map((entry) => entry.pid));
+          return (pid) => batch.get(pid) ?? null;
+        })();
+  for (const { name, file, lease, pid } of liveEntries) {
+    const info = lookup(pid);
+    if (info === null || typeof info !== 'object') {
       result.skipped.push(name);
       continue;
     }
-    if (!isCamoufoxLauncherCommandLine(info.commandLine)) {
+    const cmd = typeof info.commandLine === 'string' ? info.commandLine : '';
+    if (cmd === '') {
+      // Elevated/SYSTEM Windows processes return an empty CommandLine when
+      // queried from a standard token (e.g. spoolsv.exe, tailscaled.exe). If
+      // the image name is clearly not node.exe, the PID was recycled; remove
+      // only the stale lease file and never touch the process.
+      const isNode = isNodeProcessName(info.name);
+      if (isNode === false) {
+        if (remove(file)) {
+          result.removed.push(name);
+          log(
+            `removed the stale runtime lease ${name}: process ${pid} (${info.name}) is not a Camoufox launcher (pid reused)`,
+          );
+        } else {
+          result.kept.push(name);
+        }
+        continue;
+      }
+      result.skipped.push(name);
+      continue;
+    }
+    if (!isCamoufoxLauncherCommandLine(cmd)) {
       if (remove(file)) {
         result.removed.push(name);
         log(

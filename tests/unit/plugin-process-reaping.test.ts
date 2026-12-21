@@ -482,6 +482,33 @@ describe('L6 stale runtime-lease sweep', () => {
     expect(result.skipped).toContain('.lease-300.json');
     expect(existsSync(path.join(dir, '.lease-300.json'))).toBe(true);
   });
+
+  it('removes recycled non-node leases with empty commandLine without killing and keeps empty node.exe fail-closed', () => {
+    const dir = tempRoot('reap-lease-');
+    lease(dir, '.lease-401.json', { pid: 401 });
+    lease(dir, '.lease-402.json', { pid: 402 });
+    const killed: number[] = [];
+    const infos: Record<number, { commandLine: string; parentPid: number; name?: string }> = {
+      401: { commandLine: '', parentPid: 1688, name: 'spoolsv.exe' },
+      402: { commandLine: '', parentPid: 1688, name: 'node.exe' },
+    };
+    const result = reap.sweepStaleRuntimeLeases(dir, {
+      platform: 'win32',
+      isAlive: live([401, 402]),
+      processInfo: (pid: number) => infos[pid] ?? null,
+      killTree: (pid: number) => {
+        killed.push(pid);
+        return { ok: true, attempts: 1, status: 0, detail: null };
+      },
+      log: () => {},
+      selfPid: 1,
+    });
+    expect(killed).toEqual([]);
+    expect(result.removed).toEqual(['.lease-401.json']);
+    expect(result.skipped).toEqual(['.lease-402.json']);
+    expect(existsSync(path.join(dir, '.lease-401.json'))).toBe(false);
+    expect(existsSync(path.join(dir, '.lease-402.json'))).toBe(true);
+  });
 });
 
 // --- L3/L5 launcher supervision with fake streams ---------------------------

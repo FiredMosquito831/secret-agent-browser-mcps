@@ -6703,6 +6703,20 @@ function handleClientRequest(message, rawLine) {
   const isRequest = typeof method === 'string' && id !== undefined && id !== null;
   const name = message.params?.name;
 
+  // Dual-era clients (Antigravity, Claude Code 2.1.310+) send server/discover
+  // before initialize. The deferred-start path already answers it immediately
+  // (#71); non-deferred starts (e.g. explicit PLAYWRIGHT_MCP_OUTPUT_DIR) must
+  // do the same instead of forwarding to legacy backends that block for 15-23 s
+  // booting Python only to emit Pydantic errors and return -32602.
+  if (isRequest && method === 'server/discover') {
+    log(
+      `server/discover answered immediately by the broker (id ${JSON.stringify(id)}, ` +
+        `error ${DISCOVER_LEGACY_ERROR.code}); the client falls back to initialize`,
+    );
+    sendError(id, DISCOVER_LEGACY_ERROR.code, DISCOVER_LEGACY_ERROR.message);
+    return;
+  }
+
   // The client's handshake is the only thing a new backend cannot be given by
   // the client again: keep the exact lines, so a hold recovery and a
   // dead-backend restart (2.19.0) both replay them through replayHeldHandshake().

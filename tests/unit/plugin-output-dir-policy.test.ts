@@ -620,6 +620,50 @@ describe('artifact directory policy', () => {
     expect(discoverAnswers[0].error?.code).toBe(-32602);
   });
 
+  it('answers server/discover immediately with -32602 on non-deferred starts (explicit output_dir) without forwarding', async () => {
+    const root = tempRoot('discover-non-deferred-');
+    const dataDir = createRuntime(root);
+    const explicit = path.join(root, 'explicit-out');
+    const stubEnvFile = path.join(root, 'stub-env.json');
+    const stubLines = path.join(root, 'stub-lines.jsonl');
+    const session = startBroker({
+      dataDir,
+      cwd: root,
+      outputDir: explicit,
+      rootsList: [],
+      stubEnv: stubEnvFile,
+      stubLines,
+    });
+
+    const startedAt = Date.now();
+    const discover = await session.request(
+      'server/discover',
+      {
+        protocolVersion: '2026-07-28',
+        clientInfo: { name: 'agy-discover-test', version: '1' },
+      },
+      5000,
+    );
+    // budget: immediate broker reply without waiting on backend startup or forwarding to the stub
+    expect(Date.now() - startedAt).toBeLessThan(5000);
+    expect(discover.error?.code).toBe(-32602);
+    expect(String(discover.error?.message)).toContain('server/discover');
+
+    const initialized = await session.request('initialize', {
+      protocolVersion: '2025-11-25',
+      capabilities: {},
+      clientInfo: { name: 'agy-discover-test', version: '1' },
+    });
+    expect(initialized.error).toBeUndefined();
+    await waitForText(stubLines, 'initialize', 8000);
+    const methods = readFileSync(stubLines, 'utf8')
+      .split('\n')
+      .filter((line) => line.trim() !== '')
+      .map((line) => (JSON.parse(line) as { method?: string }).method);
+    expect(methods).not.toContain('server/discover');
+    expect(methods[0]).toBe('initialize');
+  });
+
   it('starts the engine at process start and passes an explicit output_dir through unchanged', async () => {
     const root = tempRoot('output-setting-');
     const dataDir = createRuntime(root);

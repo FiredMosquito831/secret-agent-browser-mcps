@@ -224,31 +224,18 @@ function ensureRuntime(env, spec, build) {
   });
 }
 
-function ensureBuild(env, paths, build) {
+function ensureAndResolveBinary(env, paths, build) {
   const bootstrap = path.join(PLUGIN_ROOT, BOOTSTRAP);
-  // fd 1 is mapped to this process's stderr: the helper's progress output must
-  // never reach the MCP protocol stream.
-  const result = spawnSync(paths.python, ['-I', bootstrap, 'ensure-build', build], {
-    stdio: ['ignore', 2, 2],
-    env,
-    windowsHide: true,
-  });
-  if (result === null || result.status !== 0) {
-    fail(`Camoufox build ${build} is not available: see the error above. Restart Claude Code to retry.`);
-  }
-}
-
-function resolveBinary(env, paths, build) {
-  const bootstrap = path.join(PLUGIN_ROOT, BOOTSTRAP);
-  const result = spawnSync(paths.python, ['-I', bootstrap, 'binary-path', build], {
-    stdio: ['ignore', 'pipe', 'pipe'],
+  // Single Python invocation avoids importing camoufox.multiversion twice on
+  // every warm start while keeping stdout pure for the executable path.
+  const result = spawnSync(paths.python, ['-I', bootstrap, 'ensure-and-path', build], {
+    stdio: ['ignore', 'pipe', 2],
     encoding: 'utf8',
     env,
     windowsHide: true,
   });
   if (result === null || result.status !== 0) {
-    const tail = typeof result?.stderr === 'string' ? result.stderr.trim().slice(-400) : '';
-    fail(`cannot locate the Camoufox build ${build}: ${tail}`);
+    fail(`Camoufox build ${build} is not available: see the error above. Restart Claude Code to retry.`);
   }
   const lines = `${result.stdout ?? ''}`
     .split(/\r?\n/)
@@ -288,8 +275,7 @@ async function main() {
   log(
     `using the ${paths.state === 'built' ? 'new' : 'existing'} venv generation ${paths.generation} at ${paths.venv}`,
   );
-  ensureBuild(env, paths, build);
-  const binary = resolveBinary(env, paths, build);
+  const binary = ensureAndResolveBinary(env, paths, build);
 
   // The plugin-owned overlay build (2.17.0) is always on for this engine. It
   // creates or reuses an overlay under the plugin data directory (hardlinks and
