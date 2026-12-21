@@ -41,7 +41,10 @@ const BUILD_PIN = 'v156.0.1-beta.39';
 // first browser still holds. A pin, not a range: every other dependency in this
 // plugin is exact, and the lock is the only version set upstream actually
 // tested.
-const PYTHON_STACK_PINS = ['fastmcp==3.4.7', 'mcp==1.29.0'];
+// Pin camoufox==0.5.8 alongside fastmcp/mcp: camoufox 0.5.11 is a transition
+// shim to camoucat/camoucore, whose host_rendering GPU probe launches a second
+// hidden temp-profile browser without -no-launcher and hangs on Windows.
+const PYTHON_STACK_PINS = ['camoufox==0.5.8', 'fastmcp==3.4.7', 'mcp==1.29.0'];
 const BOOTSTRAP = 'camoufox_bootstrap.py';
 const ENTRY = 'camoufox_entry.py';
 const LOG_PREFIX = '[camoufox]';

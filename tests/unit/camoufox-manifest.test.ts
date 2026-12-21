@@ -173,6 +173,7 @@ describe('camoufox provisioned Python stack', () => {
   it('installs the wrapper with the fastmcp and mcp pins from the wrapper lock', () => {
     expect(camoufoxLauncher.venvPackages(wrapperSpec)).toEqual([
       wrapperSpec,
+      'camoufox==0.5.8',
       'fastmcp==3.4.7',
       'mcp==1.29.0',
     ]);
@@ -194,6 +195,7 @@ describe('camoufox provisioned Python stack', () => {
   it('keeps the pinned stack when CAMOUFOX_MCP_PACKAGE overrides the wrapper', () => {
     expect(camoufoxLauncher.venvPackages('camoufox-playwright-mcp==0.2.0')).toEqual([
       'camoufox-playwright-mcp==0.2.0',
+      'camoufox==0.5.8',
       'fastmcp==3.4.7',
       'mcp==1.29.0',
     ]);
@@ -207,6 +209,7 @@ describe('camoufox provisioned Python stack', () => {
 
   it('states the pinned stack and its source in the manifest requirements and notes', () => {
     const requirements = (manifest.requirements ?? []).join(' ');
+    expect(requirements).toContain('camoufox==0.5.8');
     expect(requirements).toContain('fastmcp==3.4.7');
     expect(requirements).toContain('mcp==1.29.0');
     expect(requirements).toContain('uv.lock');
