@@ -467,7 +467,7 @@ describe('password_manager in the shipped manifests', () => {
         version: string;
         userConfig: Record<string, { type?: string; default?: unknown; description?: string }>;
       };
-      expect(plugin.version).toBe('2.30.1');
+      expect(plugin.version).toBe('2.30.2');
       const setting = plugin.userConfig.password_manager;
       expect(setting, `${name} declares password_manager`).toBeDefined();
       expect(setting.type).toBe('boolean');
@@ -550,7 +550,7 @@ describe('password_manager in the shipped manifests', () => {
       expect(readme).toContain('search.json.mozlz4');
     }
     expect(readFileSync(path.join(universalDir, 'README.md'), 'utf8')).toContain('native-unavailable');
-    expect(readFileSync(path.join(camoufoxDir, 'README.md'), 'utf8')).toContain('**2.30.1**');
+    expect(readFileSync(path.join(camoufoxDir, 'README.md'), 'utf8')).toContain('**2.30.2**');
   });
 });
 
@@ -3491,11 +3491,19 @@ describe('the broker report', () => {
 });
 
 describe('2.30.0 hardening regressions', () => {
-  it('includes sessionstore.jsonlz4 in camoufox identityCopy.keep', () => {
+  it('includes sessionstore.jsonlz4, IndexedDB, and QuotaManager metadata in identityCopy.keep', () => {
     const manifest = JSON.parse(
       readFileSync(path.join(universalDir, 'engines', 'camoufox.json'), 'utf8'),
     ) as { identityCopy: { keep: string[] } };
     expect(manifest.identityCopy.keep).toContain('sessionstore.jsonlz4');
+    expect(manifest.identityCopy.keep).toContain('storage/*/*/idb/**');
+    expect(manifest.identityCopy.keep).toContain('storage/*/*/.metadata*');
+    for (const id of ['cloak', 'playwright']) {
+      const chromium = JSON.parse(readFileSync(path.join(universalDir, 'engines', `${id}.json`), 'utf8')) as {
+        identityCopy: { keep: string[] };
+      };
+      expect(chromium.identityCopy.keep).toContain('Default/IndexedDB/**');
+    }
   });
 
   it('patch-omni guards SimpleChannel/Runtime loadSubScript calls once and is idempotent', () => {
