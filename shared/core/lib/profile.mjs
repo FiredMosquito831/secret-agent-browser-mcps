@@ -647,9 +647,7 @@ export function profileCopyOnLockReason({ baseDir, sessionDir, owner, at, conten
   const takenAt = nonEmptyString(at) ? at : new Date().toISOString();
   const identity =
     contents === COPY_CONTENTS_IDENTITY
-      ? " It has that profile's cookies, saved logins and installed add-ons as of that moment; sites whose " +
-        'login lives in IndexedDB (WhatsApp Web, Google Drive, OneDrive, Notion and many PWAs) may ask you to ' +
-        'sign in again.'
+      ? " It has that profile's cookies, saved logins, IndexedDB (site sessions/settings/extension configs) and installed add-ons as of that moment."
       : " It has that profile's cookies and saved logins as of that moment.";
   return (
     `The profile ${base} is in use (${when}), so this session runs on a temporary copy taken at ${takenAt} ` +

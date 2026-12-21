@@ -45,10 +45,12 @@
       "favicons.sqlite-wal",
       "formhistory.sqlite",
       "storage/*/*/ls/**",
+      "storage/*/*/idb/**",
+      "storage/*/*/.metadata*",
       "sessionstore.jsonlz4",
       "sessionstore-backups/**"
     ],
-    "notes": "Identity tier for Firefox: the pinned device identity, the NSS key store (it decrypts the saved logins, so it is copied before them), certificates, saved logins, cookies, permissions, the locale/timezone persona, history and autofill, installed add-ons (extensions.json, extension-preferences.json and the extensions directory travel together), localStorage tokens and the saved tab session. Left out: IndexedDB including its blob store (707 MB in the measured profile), caches and thumbnails, which is why sites whose login lives in IndexedDB (WhatsApp Web, Google Drive, OneDrive, Notion) may ask you to sign in again. Measured on this machine: ~69 MB without add-ons, ~105 MB with them. A copy on a busy base can be seconds stale."
+    "notes": "Identity tier for Firefox: the pinned device identity, the NSS key store (it decrypts the saved logins, so it is copied before them), certificates, saved logins, cookies, permissions, the locale/timezone persona, history and autofill, installed add-ons (extensions.json, extension-preferences.json and the extensions directory travel together), localStorage tokens, IndexedDB (including its blob store and .metadata* QuotaManager descriptors, preserving extension configs and site sessions/settings), and the saved tab session. Left out: caches, thumbnails, locks and temporary files. Measured on this machine: IndexedDB adds ~286.5 MB across 286 origins (and .metadata* adds ~162 KB). A copy on a busy base can be seconds stale."
   },
   "requirements": [
     "uv (pinned 0.13.5): an explicit UV/UV_BIN or a working uv on PATH is used, otherwise the pinned release is downloaded into the plugin data directory and SHA-256 verified",

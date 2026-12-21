@@ -594,7 +594,9 @@ describe('broker on_locked=copy', () => {
     expect(existsSync(path.join(sessionDir, 'Default', 'Extensions', 'addon', '1.0', 'manifest.json'))).toBe(
       true,
     );
-    expect(existsSync(path.join(sessionDir, 'Default', 'IndexedDB'))).toBe(false);
+    expect(
+      existsSync(path.join(sessionDir, 'Default', 'IndexedDB', 'origin.indexeddb.leveldb', '000003.log')),
+    ).toBe(true);
     expect(existsSync(path.join(sessionDir, 'Default', 'Network', 'Cookies-shm'))).toBe(false);
   });
 
