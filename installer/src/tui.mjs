@@ -22,6 +22,8 @@ export const ENTER_SCREEN = '\x1b[?1049h\x1b[?25l';
 export const LEAVE_SCREEN = '\x1b[?25h\x1b[?1049l';
 const REVERSE = '\x1b[7m';
 const RESET = '\x1b[0m';
+import { DOCUMENT_SETTINGS_KEYS } from '../vendor/lib/settings-precedence.mjs';
+
 const CLEAR_HOME = '\x1b[2J\x1b[H';
 const DEFAULT_NAME = 'cloakbrowser';
 export const SETTING_LEVELS = Object.freeze(['global', 'harness', 'entry', 'project']);
@@ -730,15 +732,33 @@ function bodyLines(state, height, cols) {
       const rows = [levelRow];
       for (const setting of state.settings) {
         const value = setting.value === '' || setting.value === undefined ? '(unset)' : String(setting.value);
-        rows.push(`${setting.key} = ${value}  [${setting.source}]`);
+        const tag = DOCUMENT_SETTINGS_KEYS.includes(setting.key)
+          ? setting.source
+          : `${setting.source} · env-only`;
+        rows.push(`${setting.key} = ${value}  [${tag}]`);
       }
       return menuLines(rows, state.settingsIndex, height, cols);
     }
-    case 'setting':
-      return menuLines(['Set value…', 'Unset at this level', 'Back'], state.inputRow ?? 0, height, cols);
+    case 'setting': {
+      const current = state.settings[state.settingIndex];
+      const writable = current ? DOCUMENT_SETTINGS_KEYS.includes(current.key) : true;
+      const items = writable
+        ? ['Set value…', 'Unset at this level', 'Back']
+        : ['Env/entry-only (set via harness config env)', 'Back'];
+      return menuLines(items, state.inputRow ?? 0, height, cols);
+    }
     case 'input': {
       const text = state.input?.text ?? '';
-      const rows = [`> ${text}_`];
+      const current = state.settings?.[state.settingIndex];
+      const hint =
+        current?.type === 'boolean'
+          ? 'Allowed: true | false'
+          : Array.isArray(current?.options) && current.options.length > 0
+            ? `Allowed: ${current.options.join(' | ')}`
+            : current?.description
+              ? current.description.split('\n')[0]
+              : '';
+      const rows = hint ? [`> ${text}_`, '', hint] : [`> ${text}_`];
       while (rows.length < height) rows.push('');
       return rows.map((row) => pad(row, cols));
     }

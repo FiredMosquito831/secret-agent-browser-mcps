@@ -199,13 +199,7 @@ export const DOCUMENT_SETTINGS_KEYS = Object.freeze([
   'output_dir',
   'tool_profile',
   'browser_engine',
-]);
-export const CREDENTIAL_SETTINGS_KEYS = Object.freeze(['proxy_server', 'licence_key']);
-export const EXCLUDED_DOCUMENT_KEYS = Object.freeze([
-  'profile_dir',
   'account',
-  ...CREDENTIAL_SETTINGS_KEYS,
-  'extension_paths',
   'disabled_tools',
   'tools_vision',
   'tools_pdf',
@@ -215,10 +209,16 @@ export const EXCLUDED_DOCUMENT_KEYS = Object.freeze([
   'tools_testing',
   'tools_config',
   'camoufox_profile',
-  'camoufox_data_dir',
-  'kameleo_profile_id',
   'kameleo_endpoint',
   'geoip_proxy_match',
+]);
+export const CREDENTIAL_SETTINGS_KEYS = Object.freeze(['proxy_server', 'licence_key']);
+export const EXCLUDED_DOCUMENT_KEYS = Object.freeze([
+  'profile_dir',
+  ...CREDENTIAL_SETTINGS_KEYS,
+  'extension_paths',
+  'camoufox_data_dir',
+  'kameleo_profile_id',
   'allow_unrestricted_file_access',
   'settings_level',
 ]);
@@ -240,6 +240,18 @@ export const SETTINGS_ENV_NAMES = Object.freeze({
   output_dir: 'PLAYWRIGHT_MCP_OUTPUT_DIR',
   tool_profile: 'STEALTH_TOOL_PROFILE',
   browser_engine: 'STEALTH_ENGINE',
+  account: 'STEALTH_ACCOUNT',
+  disabled_tools: 'CLOAK_DISABLED_TOOLS',
+  tools_vision: 'CLOAK_TOOL_GROUP_VISION',
+  tools_pdf: 'CLOAK_TOOL_GROUP_PDF',
+  tools_devtools: 'CLOAK_TOOL_GROUP_DEVTOOLS',
+  tools_storage: 'CLOAK_TOOL_GROUP_STORAGE',
+  tools_network: 'CLOAK_TOOL_GROUP_NETWORK',
+  tools_testing: 'CLOAK_TOOL_GROUP_TESTING',
+  tools_config: 'CLOAK_TOOL_GROUP_CONFIG',
+  camoufox_profile: 'CAMOUFOX_PROFILE',
+  kameleo_endpoint: 'KAMELEO_ENDPOINT',
+  geoip_proxy_match: 'CLOAK_PLAYWRIGHT_MCP_GEOIP_PROXY_MATCH',
 });
 
 const IDENTITY_MODE_DEFAULT = 'profile';
@@ -520,7 +532,27 @@ function validatorFor(key, { env, engine, profiles }) {
     case 'proxy_bypass':
     case 'engine_version':
     case 'output_dir':
+    case 'account':
+    case 'disabled_tools':
+    case 'camoufox_profile':
+    case 'kameleo_endpoint':
       return (raw) => adaptLauncher(resolveOptionalSetting(raw, { name: key }));
+    case 'tools_vision':
+    case 'tools_pdf':
+    case 'tools_devtools':
+    case 'tools_storage':
+    case 'tools_network':
+    case 'tools_testing':
+    case 'tools_config':
+    case 'geoip_proxy_match':
+      return (raw) =>
+        adaptLauncher(
+          resolveBooleanSetting(raw, {
+            name: key,
+            envName: SETTINGS_ENV_NAMES[key],
+            safe: false,
+          }),
+        );
     case 'tool_profile':
       return (raw) => {
         const resolution = resolveToolProfile(raw, engine, profiles);
