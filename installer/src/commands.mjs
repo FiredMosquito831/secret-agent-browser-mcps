@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { SabmError, success } from './envelope.mjs';
 import { getHarness, resolveTarget } from './harnesses.mjs';
 import { detectEol, detectIndent, inspectConfig, parseText } from './parsers.mjs';
-import { resolveDataRoot, shimPath } from './paths.mjs';
+import { isInsideClaudePluginData, resolveDataRoot, shimPath } from './paths.mjs';
 import { loadSchema, effectiveSettings } from './schema.mjs';
 import { parseKeyValue, validateAll, validateSettingValue } from './schema-validation.mjs';
 import {
@@ -343,6 +343,14 @@ export async function installResult(options, context) {
     throw unknownEngine(engine);
   }
   const root = resolveDataRoot(options, context);
+  if (!harness.managed && !options.allowClaudePluginData && isInsideClaudePluginData(root.path, context)) {
+    throw new SabmError(
+      'refused',
+      'claude-plugin-data-collision',
+      `Refusing to install sabm runtime files inside Claude Code's plugin data directory (${root.path}).`,
+      'Use the default sabm root (~/.secret-agent-browser-mcps) to keep Claude Code isolated from global installs; share only an explicit profile_dir if you want shared logins. Pass --allow-claude-plugin-data only to intentionally opt in.',
+    );
+  }
   const next = [
     `Restart ${target.label} after an install so it loads the entry.`,
     'Run doctor --static (and --start for a stub-free handshake check) to verify the entry.',
@@ -1026,10 +1034,11 @@ export async function listResult(options, context) {
       : null;
   let documents = { global: 'not-read', harness: 'not-read' };
   if (context.env.STEALTH_DATA_DIR !== undefined) {
+    const firstHarness = options.harness ?? rows.find((row) => row.entries?.length > 0)?.harness ?? 'codex';
     const read = (await import('../vendor/lib/settings-precedence.mjs')).readSettingsDocuments({
       env: context.env,
       dataDir: root.path,
-      harnessId: 'codex',
+      harnessId: firstHarness,
     });
     documents = {
       global: read.documents.global?.state ?? 'missing',
@@ -1254,6 +1263,21 @@ export async function doctorResult(options, context) {
     details: { path: root.path, ...mode },
   });
   checks.push(...(await scanLocksForDoctor(root.path)));
+  if (isInsideClaudePluginData(root.path, context)) {
+    checks.push({
+      name: 'isolation',
+      status: 'warning',
+      message: `Data root ${root.path} is inside Claude Code's plugin data directory (~/.claude/plugins/data); Claude Code and sabm shims can run mismatched broker versions against the same overlay/status/profile files.`,
+      details: { dataRoot: root.path },
+    });
+  } else {
+    checks.push({
+      name: 'isolation',
+      status: 'ok',
+      message: `Data root ${root.path} is isolated from Claude Code's plugin data directory.`,
+      details: { dataRoot: root.path },
+    });
+  }
   let start = null;
   if (options.start) {
     if (!current) {
