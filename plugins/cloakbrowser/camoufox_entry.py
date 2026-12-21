@@ -93,6 +93,17 @@ PASSWORD_PREFS = {
     'privacy.clearOnShutdown_v2.formdata': False,
 }
 WINDOWS_NO_LAUNCHER_ARG = '-no-launcher'
+NEW_WINDOW_SENTINEL_NAME = '.juggler-open-new-window'
+BROWSER_TABS_DESCRIPTION = (
+    "List, create, close, or select a browser tab. For action='new', "
+    "target='tab' (default) opens a tab in the current window and "
+    "target='window' opens a new browser window."
+)
+BROWSER_TABS_TARGET_DESCRIPTION = (
+    "Where to open a new page for action='new': 'tab' (default, same window) "
+    "or 'window' (new browser window)."
+)
+_NEW_PAGE_LOCKS: dict[int, object] = {}
 # The one user key that would silently win over the launcher's overlay
 # executable: the wrapper turns `camoufoxOptions.executable_path` into an explicit
 # `launch_options` kwarg, which outranks `CAMOUFOX_EXECUTABLE_PATH`.
@@ -1133,6 +1144,147 @@ def _apply_session_restore_defaults_safely() -> None:
         _log(f'cannot apply session-restore defaults: {exc}')
 
 
+def _active_profile_dir(env=None) -> str | None:
+    """Return the active existing profile dir, or None when isolated/unset."""
+    source = os.environ if env is None else env
+    raw_isolated = source.get(ISOLATED_ENV)
+    if isinstance(raw_isolated, str) and raw_isolated.strip().lower() in ('1', 'true', 'yes'):
+        return None
+    raw_profile = source.get(USER_DATA_ENV)
+    profile_dir = raw_profile.strip() if isinstance(raw_profile, str) else ''
+    if profile_dir != '' and os.path.isdir(profile_dir):
+        return profile_dir
+    return None
+
+
+def _create_new_window_sentinel(sentinel_path: str) -> None:
+    tmp_path = f'{sentinel_path}.tmp-{os.getpid()}-{time.monotonic_ns()}'
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, b'1\n')
+    finally:
+        os.close(fd)
+    os.replace(tmp_path, sentinel_path)
+
+
+def _remove_file_if_exists(path: str) -> None:
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+def _get_new_page_lock():
+    import asyncio
+
+    loop = asyncio.get_running_loop()
+    key = id(loop)
+    lock = _NEW_PAGE_LOCKS.get(key)
+    if lock is None or getattr(lock, '_sabm_loop', None) is not loop:
+        lock = asyncio.Lock()
+        lock._sabm_loop = loop  # type: ignore[attr-defined]
+        _NEW_PAGE_LOCKS[key] = lock
+    return lock
+
+
+def cleanup_stale_new_window_sentinel(env=None, log=_log) -> bool:
+    """Remove any leftover .juggler-open-new-window sentinel on startup."""
+    profile_dir = _active_profile_dir(env)
+    if profile_dir is None:
+        return False
+    sentinel = os.path.join(profile_dir, NEW_WINDOW_SENTINEL_NAME)
+    if not os.path.exists(sentinel):
+        return False
+    try:
+        os.unlink(sentinel)
+        log(f'removed stale {NEW_WINDOW_SENTINEL_NAME} from {profile_dir}')
+        return True
+    except OSError as exc:
+        log(f'cannot remove stale {NEW_WINDOW_SENTINEL_NAME}: {exc}')
+        return False
+
+
+def _cleanup_stale_new_window_sentinel_safely() -> None:
+    try:
+        cleanup_stale_new_window_sentinel()
+    except Exception as exc:  # noqa: BLE001 - never stop the server over sentinel cleanup
+        _log(f'cannot clean up stale {NEW_WINDOW_SENTINEL_NAME}: {exc}')
+
+
+def _patch_tabs_tool() -> None:
+    """Add ``target: Literal["tab", "window"] = "tab"`` to ``browser_tabs``."""
+    from dataclasses import replace
+    from typing import Literal
+
+    import camoufox_playwright_mcp.backend.tools as tools_mod
+    import camoufox_playwright_mcp.backend.tools.tabs as tabs_mod
+    from camoufox_playwright_mcp.backend.tool import param
+
+    orig_handle_tabs = getattr(tabs_mod, '_handle_tabs', None)
+    if not callable(orig_handle_tabs):
+        return
+    if getattr(orig_handle_tabs, '_sabm_guarded', False):
+        guarded_handle_tabs = orig_handle_tabs
+    else:
+        async def guarded_handle_tabs(context, params, response):
+            action = params.get('action')
+            if action != 'new':
+                return await orig_handle_tabs(context, params, response)
+            target = params.get('target', 'tab')
+            lock = _get_new_page_lock()
+            async with lock:
+                if target == 'window':
+                    profile_dir = _active_profile_dir()
+                    if profile_dir is None:
+                        await orig_handle_tabs(context, params, response)
+                        response.add_text_result(
+                            'Note: target="window" requires a profile directory '
+                            '(PLAYWRIGHT_MCP_USER_DATA_DIR); fell back to default new-page behavior.'
+                        )
+                        return
+                    sentinel = os.path.join(profile_dir, NEW_WINDOW_SENTINEL_NAME)
+                    _create_new_window_sentinel(sentinel)
+                    try:
+                        return await orig_handle_tabs(context, params, response)
+                    finally:
+                        _remove_file_if_exists(sentinel)
+                return await orig_handle_tabs(context, params, response)
+
+        guarded_handle_tabs._sabm_guarded = True
+        tabs_mod._handle_tabs = guarded_handle_tabs
+
+    def _upgrade_tabs_tool(tool):
+        if getattr(tool, 'name', None) != 'browser_tabs':
+            return tool
+        existing_params = tuple(getattr(tool, 'parameters', ()))
+        if any(getattr(p, 'name', None) == 'target' for p in existing_params):
+            new_params = existing_params
+        else:
+            new_params = (
+                *existing_params,
+                param(
+                    'target',
+                    Literal['tab', 'window'],
+                    'tab',
+                    description=BROWSER_TABS_TARGET_DESCRIPTION,
+                ),
+            )
+        return replace(
+            tool,
+            parameters=new_params,
+            title=tool.title or 'Manage tabs',
+            description=BROWSER_TABS_DESCRIPTION,
+            handler=guarded_handle_tabs,
+        )
+
+    tabs_tools = getattr(tabs_mod, 'tabs_tools', None)
+    if isinstance(tabs_tools, list):
+        tabs_tools[:] = [_upgrade_tabs_tool(t) for t in tabs_tools]
+    implemented = getattr(tools_mod, 'IMPLEMENTED_TOOLS', None)
+    if isinstance(implemented, list):
+        implemented[:] = [_upgrade_tabs_tool(t) for t in implemented]
+
+
 def _patch_wrapper_guards() -> None:
     """Apply minimal, targeted guards for known bugs in camoufox-playwright-mcp 0.1.5/0.1.6."""
     try:
@@ -1174,6 +1326,12 @@ def _patch_wrapper_guards() -> None:
         _guarded_title_or_empty._sabm_guarded = True
         tab_cls._title_or_empty = _guarded_title_or_empty
 
+    # 4. Extend browser_tabs with target="tab" (default) | "window" and serialize sentinel writes.
+    try:
+        _patch_tabs_tool()
+    except Exception as exc:  # noqa: BLE001 - never stop the server over optional tabs patch
+        _log(f'cannot patch browser_tabs target parameter: {exc}')
+
 
 def main() -> None:
     if sys.platform == 'win32':
@@ -1196,6 +1354,7 @@ def main() -> None:
     _apply_password_manager_safely()
     _apply_session_restore_defaults_safely()
     _apply_windows_no_launcher_safely()
+    _cleanup_stale_new_window_sentinel_safely()
     _patch_wrapper_guards()
     from camoufox_playwright_mcp.cli import main as wrapper_main
 

@@ -46,7 +46,7 @@ import path from 'node:path';
 export const OVERLAY_ROOT_NAME = 'camoufox-overlay';
 export const OVERLAY_MARKER_FILENAME = 'overlay.json';
 export const OVERLAY_MARKER_VERSION = 1;
-export const OVERLAY_FORMAT = 2;
+export const OVERLAY_FORMAT = 3;
 export const OVERLAY_ENGINE = 'camoufox';
 export const OVERLAY_DISTRIBUTION_DIR = 'distribution';
 export const OVERLAY_SOURCE_POLICY_PARTS = Object.freeze(['distribution', 'policies.json']);
