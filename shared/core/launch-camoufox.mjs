@@ -18,7 +18,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { applyLauncherSettings, resolveDataRoot } from './lib/launcher-settings.mjs';
 import { applyPingTimeout, pingTimeoutProblemNote } from './lib/ping-timeout.mjs';
-import { applyCamoufoxOverlay } from './lib/password-manager.mjs';
+import { applyCamoufoxOverlay, CAMOUFOX_OVERLAY_RESULT_PREFIX } from './lib/password-manager.mjs';
 import { ensurePython, ensureUv, ensureVenv, writeRuntimeLease } from './lib/provision.mjs';
 import {
   killProcessTree,
@@ -327,6 +327,9 @@ async function main() {
     overlay !== null && typeof overlay.executable === 'string' && overlay.executable !== ''
       ? overlay.executable
       : binary;
+  if (overlay !== null && typeof overlay.record === 'object' && overlay.record !== null) {
+    process.stderr.write(`${CAMOUFOX_OVERLAY_RESULT_PREFIX}${JSON.stringify(overlay.record)}\n`);
+  }
 
   log(
     `starting process pinned to build ${build.replace(/^v/, '')}; executable ${env.CAMOUFOX_EXECUTABLE_PATH}`,

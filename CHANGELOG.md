@@ -8,6 +8,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Windows Camoufox headed launch hang with session restore / home page (plugins **2.30.0**, installer **1.3.0**): `camoufox_entry.py` now injects `-no-launcher` into `browser.launchOptions.args` on Windows (`apply_windows_no_launcher`), bypassing Firefox's per-path Windows Launcher Process without changing the registry or `browser.startup.page`. Previously, any executable path whose registry key had the Launcher Process enabled (including `camoufox-overlay` and other builds) double-loaded Juggler's `SimpleChannel.js` (`SyntaxError: redeclaration of let SimpleChannel` / `TypeError: this.transport.sendMessage is not a function`), hanging `launch_persistent_context` forever while leaving the window unusable by MCP.
+- Camoufox login capture and session copy preservation: added `signon.formlessCapture.enabled: true` to `PASSWORD_PREFS` / `PASSWORD_MANAGER_PREFS` (so multi-step/SPA login forms can be captured when `password_manager` is on), and added `sessionstore.jsonlz4` to `identityCopy.keep` in `engines/camoufox.json`.
+
+### Added
+
+- Per-backend-generation Camoufox overlay diagnostics: `launch-camoufox.mjs` emits one `[camoufox-overlay-result] <json>` stderr line carrying the exact record snapshot this launcher produced, and `broker.mjs` uses it for `passwordManagerFacts()` / `searchEnginesFacts()` instead of relying on the mutable shared `config/camoufox/password-manager.json` file (which remains the pre-spawn / older-launcher fallback).
+- Clean browser-close backend retirement for Camoufox: `broker.mjs` retires the launcher/worker 2 s after `noteBrowserClosed` when no tool call is in flight (skipping `session` and `copy-keep`), keeping the MCP broker connected and respawning transparently on the next tool call without counting against dead-backend crash limits. Set `STEALTH_RETIRE_ON_CLOSE=0` (or `false`/`off`/`no`) to disable.
+- Disposable-copy notice in `initialize.instructions` when running on an `on_locked=copy` or `session` copy, stating that new logins and cookies made in the session will be discarded on close.
+
+### Fixed
+
 - Camoufox overlay reuse under live session leases (plugins **2.29.1**, installer **1.2.1**): `applyCamoufoxOverlayLocked` now accepts an intact, inspected overlay's own `verifiedAt` marker (matching exact source build, policy hashes, format, files and junctions, with the final policy on disk) when the shared last-start status record is missing or was overwritten with a transient/busy failure by a competing start, instead of demanding a re-probe that a live lease blocks and falling back to stock Camoufox. It also stops rewriting `distribution/policies.json` in the error handler when no probe policy was written (including when the live-lease check throws before probing or when only the probe policy is on disk on a held overlay). Definitive same-key probe failures (`failure: "probe"`), unverified/invalid markers, changed builds/policies and live-lease checks for probing or restoring the final policy all remain fail-closed.
 
 ### Added

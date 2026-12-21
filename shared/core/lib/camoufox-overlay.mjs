@@ -46,7 +46,7 @@ import path from 'node:path';
 export const OVERLAY_ROOT_NAME = 'camoufox-overlay';
 export const OVERLAY_MARKER_FILENAME = 'overlay.json';
 export const OVERLAY_MARKER_VERSION = 1;
-export const OVERLAY_FORMAT = 1;
+export const OVERLAY_FORMAT = 2;
 export const OVERLAY_ENGINE = 'camoufox';
 export const OVERLAY_DISTRIBUTION_DIR = 'distribution';
 export const OVERLAY_SOURCE_POLICY_PARTS = Object.freeze(['distribution', 'policies.json']);
@@ -328,6 +328,7 @@ export function createOverlay(options) {
     link = linkSync,
     copy = copyFileSync,
     junction = symlinkSync,
+    patchOmni = null,
     freeBytes = availableBytes,
     minFreeBytes = OVERLAY_FREE_SPACE_MARGIN_BYTES,
   } = options;
@@ -364,28 +365,45 @@ export function createOverlay(options) {
   for (const file of plan.files) {
     const source = path.join(sourceDir, file.name);
     const destination = path.join(tempDir, file.name);
-    let linked = true;
-    try {
-      link(source, destination);
-    } catch (error) {
-      if (!LINK_FALLBACK.has(error?.code)) {
-        throw new OverlayError('link', `cannot hardlink ${file.name} (${error?.code ?? error.message})`);
-      }
-      linked = false;
-      if (copyBudget === null) {
-        copyBudget = plan.totalBytes;
-        ensureCopyBudget(copyBudget, tempDir, freeBytes, minFreeBytes);
-      }
+    let patched = false;
+    let sourceStatsBefore = null;
+    if (file.name === 'omni.ja' && typeof patchOmni === 'function') {
       try {
-        copy(source, destination);
-      } catch (copyError) {
-        throw new OverlayError('copy', `cannot copy ${file.name} (${copyError?.code ?? copyError.message})`);
-      }
-      try {
-        const stats = statSync(source);
-        utimesSync(destination, stats.atime, stats.mtime);
+        sourceStatsBefore = statSync(source);
+        if (patchOmni(source, destination) === true && existsSync(destination)) {
+          patched = true;
+        }
       } catch {
-        // The recorded size/mtime still decide the integrity check below.
+        patched = false;
+      }
+    }
+    let linked = !patched;
+    if (!patched) {
+      try {
+        link(source, destination);
+      } catch (error) {
+        if (!LINK_FALLBACK.has(error?.code)) {
+          throw new OverlayError('link', `cannot hardlink ${file.name} (${error?.code ?? error.message})`);
+        }
+        linked = false;
+        if (copyBudget === null) {
+          copyBudget = plan.totalBytes;
+          ensureCopyBudget(copyBudget, tempDir, freeBytes, minFreeBytes);
+        }
+        try {
+          copy(source, destination);
+        } catch (copyError) {
+          throw new OverlayError(
+            'copy',
+            `cannot copy ${file.name} (${copyError?.code ?? copyError.message})`,
+          );
+        }
+        try {
+          const stats = statSync(source);
+          utimesSync(destination, stats.atime, stats.mtime);
+        } catch {
+          // The recorded size/mtime still decide the integrity check below.
+        }
       }
     }
     let stats;
@@ -397,7 +415,17 @@ export function createOverlay(options) {
         `the overlay entry ${file.name} was not created (${error?.code ?? error.message})`,
       );
     }
-    if (linked) {
+    if (patched) {
+      fileRecords.push({
+        name: file.name,
+        size: stats.size,
+        mtimeMs: stats.mtimeMs,
+        link: false,
+        patched: true,
+        sourceSize: sourceStatsBefore.size,
+        sourceMtimeMs: sourceStatsBefore.mtimeMs,
+      });
+    } else if (linked) {
       fileRecords.push({
         name: file.name,
         size: stats.size,
@@ -518,7 +546,9 @@ export function inspectOverlay(options) {
     } catch {
       return { ok: false, reason: `the source build file ${file.name} is gone` };
     }
-    if (sourceStats.size !== file.size || Math.abs(sourceStats.mtimeMs - file.mtimeMs) > 2) {
+    const expectedSourceSize = file.patched === true ? file.sourceSize : file.size;
+    const expectedSourceMtime = file.patched === true ? file.sourceMtimeMs : file.mtimeMs;
+    if (sourceStats.size !== expectedSourceSize || Math.abs(sourceStats.mtimeMs - expectedSourceMtime) > 2) {
       return { ok: false, reason: `the source build file ${file.name} changed` };
     }
     if (file.link === true) {

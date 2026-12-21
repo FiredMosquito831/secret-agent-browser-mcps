@@ -39,6 +39,7 @@ import {
 } from './engine-registry.mjs';
 import { enrichToolError, runtimeErrorHint, runtimeStatusFields } from './lib/attach.mjs';
 import {
+  CAMOUFOX_OVERLAY_RESULT_PREFIX,
   hasFirefoxLoginStore,
   PASSWORD_MANAGER_APPLIED_SENTENCE,
   PASSWORD_MANAGER_ENGINE_ID,
@@ -2350,6 +2351,17 @@ function noteSeatDenialInAnswer(message) {
 // result carrying _meta.isClose are the instant paths. The bridge's lock is
 // never touched (M2): it stays server-scoped and every payload says so.
 const BROWSER_POLL_MS = 1000;
+const RETIRE_ON_CLOSE_ENV = 'STEALTH_RETIRE_ON_CLOSE';
+const RETIRE_ON_CLOSE_DELAY_MS = 2000;
+const RETIRE_ON_CLOSE_GRACE_MS = 1500;
+const RETIRE_ON_CLOSE_OFF_VALUES = new Set(['0', 'false', 'off', 'no']);
+const retireOnCloseEnabled = !RETIRE_ON_CLOSE_OFF_VALUES.has(
+  String(process.env[RETIRE_ON_CLOSE_ENV] ?? '')
+    .trim()
+    .toLowerCase(),
+);
+const DISPOSABLE_COPY_SENTENCE =
+  'Running on a disposable copy of the base profile; new logins and cookies made in this session will be discarded on close.';
 const CLOSE_TOOL_NAMES = (() => {
   const names = new Set(['browser_close']);
   const aliases = engine !== null && typeof engine.toolAliases === 'object' ? engine.toolAliases : {};
@@ -2399,6 +2411,72 @@ function stopBrowserWatch() {
   }
 }
 
+function cancelRetireOnClose() {
+  if (state.browser.retireTimer !== null) {
+    clearTimeout(state.browser.retireTimer);
+    state.browser.retireTimer = null;
+  }
+}
+
+function hasInFlightToolCall() {
+  for (const pending of state.pendingRequests.values()) {
+    if (pending?.method === 'tools/call') {
+      return true;
+    }
+  }
+  return false;
+}
+
+function scheduleRetireOnClose(source) {
+  cancelRetireOnClose();
+  if (
+    !retireOnCloseEnabled ||
+    state.shuttingDown ||
+    state.engineId !== PASSWORD_MANAGER_ENGINE_ID ||
+    state.profile.isolation === 'session' ||
+    state.profile.copy?.kind === 'copy-keep' ||
+    state.child === null
+  ) {
+    return;
+  }
+  state.browser.retireTimer = setTimeout(() => {
+    state.browser.retireTimer = null;
+    if (
+      state.shuttingDown ||
+      state.browser.open === true ||
+      hasInFlightToolCall() ||
+      state.child === null ||
+      state.profile.copy?.kind === 'copy-keep'
+    ) {
+      return;
+    }
+    const child = state.child;
+    if (child.exitCode !== null || child.signalCode !== null) {
+      return;
+    }
+    state.backend.retiredForClose = true;
+    state.backend.state = 'idle';
+    log(
+      `browser closed (${source}); retiring launcher pid=${child.pid} while keeping the MCP broker connected`,
+    );
+    try {
+      child.stdin.end();
+    } catch {
+      // Already closed.
+    }
+    const grace = setTimeout(() => {
+      if (state.child === child && child.exitCode === null && child.signalCode === null) {
+        log(
+          `browser-close retire: launcher pid=${child.pid} still alive after ${RETIRE_ON_CLOSE_GRACE_MS} ms; killing process tree`,
+        );
+        killBackendTree(child);
+      }
+    }, RETIRE_ON_CLOSE_GRACE_MS);
+    grace.unref?.();
+  }, RETIRE_ON_CLOSE_DELAY_MS);
+  state.browser.retireTimer.unref?.();
+}
+
 function startBrowserWatch() {
   if (state.browser.timer !== null || state.shuttingDown) {
     return;
@@ -2437,6 +2515,7 @@ function noteBrowserAfterCall(pending, message) {
     return;
   }
   if (probe.live) {
+    cancelRetireOnClose();
     if (state.browser.open !== true) {
       state.browser.open = true;
       state.browser.source = 'engine-lock';
@@ -2463,6 +2542,7 @@ function noteBrowserClosed(source) {
     log(`browser closed (${source}); releasing what this session holds for it`);
   }
   releaseSessionForClosedBrowser();
+  scheduleRetireOnClose(source);
 }
 
 // The copy is discarded when the browser closes: the base lock is released, the
@@ -3010,7 +3090,7 @@ function passwordManagerFacts() {
   if (configProblem !== null) {
     return { ...facts, passwordManagerNote: configProblem };
   }
-  const record = readPasswordPolicyRecord(PLUGIN_DATA_DIR);
+  const record = state.backend.overlayResult ?? readPasswordPolicyRecord(PLUGIN_DATA_DIR);
   if (record === null) {
     return { ...facts, passwordManagerNote: PASSWORD_MANAGER_PENDING_NOTE };
   }
@@ -3166,7 +3246,7 @@ function searchEnginesFacts() {
     searchEnginesPolicyFile: null,
     searchEnginesNote: null,
   };
-  const record = readPasswordPolicyRecord(PLUGIN_DATA_DIR);
+  const record = state.backend.overlayResult ?? readPasswordPolicyRecord(PLUGIN_DATA_DIR);
   if (record === null) {
     return { ...facts, searchEnginesNote: SEARCH_ENGINES_PENDING_NOTE };
   }
@@ -3583,7 +3663,7 @@ const state = {
   // Browser lifecycle (2.20.0): the engine-lock latch. `open` is null until the
   // first observation; `source` says which signal set it last; the poll timer is
   // created only while the latch is open and cleared on close and shutdown.
-  browser: { open: null, source: null, changedAt: null, timer: null },
+  browser: { open: null, source: null, changedAt: null, timer: null, retireTimer: null },
   // The exit-code backstop (2.20.0): the licence denial this session saw, so a
   // refused launch is never retried in a loop.
   seatDenied: null,
@@ -3639,6 +3719,9 @@ const state = {
     pid: null,
     exitCode: null,
     exitSignal: null,
+    overlayResult: null,
+    stderrLineBuffer: '',
+    retiredForClose: false,
   },
   // Dead-backend recovery (2.19.0). backendSubstate is non-null only while the
   // backend this session started is known to be unusable: "upstream-disconnected"
@@ -6573,6 +6656,7 @@ function beginShutdown() {
   }
   state.shuttingDown = true;
   stopBrowserWatch();
+  cancelRetireOnClose();
   // No first-start window may outlive the client: every pending timer is cleared
   // so the process exits promptly (2.23.0).
   clearAllStartupTimers();
@@ -6714,6 +6798,27 @@ function handleClientRequest(message, rawLine) {
         );
         return;
       }
+    }
+    if (!isCloseToolName(name)) {
+      cancelRetireOnClose();
+    }
+    if (!backendUsable() && state.backend.retiredForClose && state.child === null) {
+      state.backend.retiredForClose = false;
+      state.backendSubstate = null;
+      state.initializeAnsweredAt = null;
+      log(`browser-close retire: restarting launcher for next tool call "${String(name)}"`);
+      startBackend();
+      if (state.child === null) {
+        sendToolError(id, backendDescription());
+        return;
+      }
+      if (state.clientHandshake.initializeLine !== null) {
+        state.hold.initializeLine = state.clientHandshake.initializeLine;
+      }
+      if (state.clientHandshake.initializedLine !== null) {
+        state.hold.initializedLine = state.clientHandshake.initializedLine;
+      }
+      replayHeldHandshake();
     }
     if (!backendUsable()) {
       // Dead-backend recovery (2.19.0): this call is the retry. One bounded
@@ -7001,6 +7106,9 @@ function handleBackendMessage(message, rawLine) {
       // unchanged. The copy-keep sentence says the changes are kept and the
       // previous tree is retained.
       state.profile.copy === null || state.profile.copy === undefined ? '' : (copyReportNote() ?? ''),
+      state.profile.copy?.kind === 'on-locked' || state.profile.copy?.kind === 'session'
+        ? DISPOSABLE_COPY_SENTENCE
+        : '',
       state.profile.isolated && state.profile.appliesToEngine && !state.profile.onLockedIsolated
         ? PROFILE_ISOLATED_NOTE
         : '',
@@ -7077,6 +7185,9 @@ function startBackend() {
   }
   const launcher = path.join(PLUGIN_ROOT, resolveLauncherName(state.engine));
   state.backend.state = 'starting';
+  state.backend.overlayResult = null;
+  state.backend.stderrLineBuffer = '';
+  state.backend.retiredForClose = false;
   state.spawnedAt = Date.now();
   log(
     `engine=${state.engineId} source=${state.engineSource} contract=${state.engine.contract} ` +
@@ -7147,6 +7258,28 @@ function startBackend() {
     const text = redactSecrets(chunk.toString('utf8'));
     process.stderr.write(text);
     state.stderrTail = `${state.stderrTail}${text}`.slice(-4000);
+    // Capture this launcher generation's own overlay decision (2.30.0) so
+    // diagnostics never lie by reading another session's shared status record.
+    state.backend.stderrLineBuffer = `${state.backend.stderrLineBuffer}${text}`;
+    let newlineIndex = state.backend.stderrLineBuffer.indexOf('\n');
+    while (newlineIndex !== -1) {
+      const raw = state.backend.stderrLineBuffer.slice(0, newlineIndex).replace(/\r$/u, '');
+      state.backend.stderrLineBuffer = state.backend.stderrLineBuffer.slice(newlineIndex + 1);
+      if (raw.startsWith(CAMOUFOX_OVERLAY_RESULT_PREFIX)) {
+        try {
+          const parsed = JSON.parse(raw.slice(CAMOUFOX_OVERLAY_RESULT_PREFIX.length));
+          if (parsed !== null && typeof parsed === 'object' && typeof parsed.status === 'string') {
+            state.backend.overlayResult = parsed;
+          }
+        } catch {
+          // Ignore malformed diagnostic lines; fall back to the shared record.
+        }
+      }
+      newlineIndex = state.backend.stderrLineBuffer.indexOf('\n');
+    }
+    if (state.backend.stderrLineBuffer.length > 65536) {
+      state.backend.stderrLineBuffer = '';
+    }
   });
 
   child.stdin.on('error', (error) => {
@@ -7173,9 +7306,19 @@ function startBackend() {
       return;
     }
     const wasStarting = state.backend.state === 'starting';
+    const wasRetired = state.backend.retiredForClose === true;
     state.child = null;
     state.backend.exitCode = code;
     state.backend.exitSignal = signal;
+    if (wasRetired && !state.shuttingDown) {
+      state.backend.state = 'idle';
+      endProvisioningSubstate();
+      log(
+        `browser-close retire: launcher pid=${child.pid ?? 'unknown'} exited cleanly; broker stays connected`,
+      );
+      sweepOrphanedBackendProcesses('browser-close retire', child.pid);
+      return;
+    }
     state.backend.state = wasStarting ? 'failed' : 'exited';
     // A backend that exited is not provisioning any more (2.23.0).
     endProvisioningSubstate();
