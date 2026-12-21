@@ -569,8 +569,10 @@ describe.skipIf(process.platform !== 'win32')('engine lock reading (exclusive-op
     expect(statSync(lockPath).mtimeMs).toBe(beforeStat.mtimeMs);
   });
 
+  // budget: 45 s covers holdEngineLock's 30 s setup budget plus cleanup headroom on loaded Windows runners
   it.skipIf(process.platform !== 'win32')(
     'reports live while a real process holds the file and stale after it exits',
+    { timeout: 45_000 },
     async (t) => {
       const dir = profileWithLock('write-real-holder', '', 'lockfile');
       const lockPath = path.join(dir, 'lockfile');
@@ -1367,8 +1369,10 @@ describe('broker engine-lock preflight', () => {
     expect(session.stderr().includes('is stale')).toBe(process.platform === 'win32');
   });
 
+  // budget: 45 s covers holdEngineLock's 30 s setup budget plus broker start/stop headroom on loaded Windows runners
   it.skipIf(process.platform !== 'win32')(
     'refuses to spawn when another process holds the Chromium lockfile',
+    { timeout: 45_000 },
     async (t) => {
       const root = tempRoot('pr-camoufox-preflight-cloak-live-');
       const dataDir = createCloakRuntime(path.join(root, 'data'));
