@@ -83,6 +83,7 @@ PASSWORD_PREFS = {
     'signon.rememberSignons': True,
     'signon.autofillForms': True,
     'signon.autofillForms.http': False,
+    'signon.formlessCapture.enabled': True,
     'browser.formfill.enable': True,
     'browser.urlbar.autoFill': True,
     'extensions.formautofill.addresses.enabled': True,
@@ -91,6 +92,7 @@ PASSWORD_PREFS = {
     'extensions.formautofill.creditCards.supported': 'on',
     'privacy.clearOnShutdown_v2.formdata': False,
 }
+WINDOWS_NO_LAUNCHER_ARG = '-no-launcher'
 # The one user key that would silently win over the launcher's overlay
 # executable: the wrapper turns `camoufoxOptions.executable_path` into an explicit
 # `launch_options` kwarg, which outranks `CAMOUFOX_EXECUTABLE_PATH`.
@@ -966,6 +968,66 @@ def _start_parent_watchdog_safely() -> None:
         _log(f'parent watchdog setup failed: {exc}; the worker runs without it')
 
 
+def apply_windows_no_launcher(env=None, log=_log):
+    """Ensure ``-no-launcher`` is passed to Camoufox on Windows.
+
+    Firefox's Windows Launcher Process is tracked per executable path in the
+    registry. When active for a build or overlay path it intercepts the launch
+    and can cause Playwright's Juggler ``SimpleChannel.js`` to load twice on
+    headed starts with session restore (``browser.startup.page = 3``) or home
+    page (``= 1``), hanging ``launch_persistent_context`` indefinitely. Passing
+    ``-no-launcher`` bypasses the Launcher Process without touching the
+    registry or any user profile preference.
+    """
+    if sys.platform != 'win32':
+        return {'applied': False, 'reason': 'non-windows'}
+    source = os.environ if env is None else env
+    theirs = user_config_path(source)
+    user_config = None
+    if theirs is not None:
+        user_config, reason = usable_json_config(theirs)
+        if user_config is None:
+            log(f'the config file {theirs} {reason}; cannot inject {WINDOWS_NO_LAUNCHER_ARG}')
+            return {'applied': False, 'reason': 'config'}
+    config = user_config if user_config is not None else {}
+    browser = config.get('browser')
+    if not isinstance(browser, dict):
+        browser = {}
+        config['browser'] = browser
+    launch_options = browser.get('launchOptions')
+    if not isinstance(launch_options, dict):
+        launch_options = {}
+        browser['launchOptions'] = launch_options
+    args = launch_options.get('args')
+    if args is None:
+        args = []
+        launch_options['args'] = args
+    if not isinstance(args, list):
+        log(f'browser.launchOptions.args is not a list; cannot inject {WINDOWS_NO_LAUNCHER_ARG}')
+        return {'applied': False, 'reason': 'config'}
+    if WINDOWS_NO_LAUNCHER_ARG in args:
+        return {'applied': False, 'reason': 'already-present'}
+    args.append(WINDOWS_NO_LAUNCHER_ARG)
+    raw_profile = source.get(USER_DATA_ENV)
+    profile_dir = raw_profile.strip() if isinstance(raw_profile, str) else ''
+    scope = profile_dir if profile_dir != '' else os.getcwd()
+    target = launch_config_path(os.path.abspath(scope), source)
+    try:
+        _write_config_file(target, config)
+    except OSError as exc:
+        log(f'cannot write the launch config {target}: {exc}; starting without {WINDOWS_NO_LAUNCHER_ARG}')
+        return {'applied': False, 'reason': 'config'}
+    source['CAMOUFOX_MCP_CONFIG'] = target
+    return {'applied': True, 'configFile': target, 'arg': WINDOWS_NO_LAUNCHER_ARG}
+
+
+def _apply_windows_no_launcher_safely() -> None:
+    try:
+        apply_windows_no_launcher()
+    except Exception as exc:  # noqa: BLE001 - never stop the server over this guard
+        _log(f'cannot apply {WINDOWS_NO_LAUNCHER_ARG}: {exc}')
+
+
 def main() -> None:
     if sys.platform == 'win32':
         _install_windows_signal_receiver()
@@ -985,6 +1047,7 @@ def main() -> None:
         _start_parent_watchdog_safely()
     _apply_identity_safely()
     _apply_password_manager_safely()
+    _apply_windows_no_launcher_safely()
     from camoufox_playwright_mcp.cli import main as wrapper_main
 
     wrapper_main()

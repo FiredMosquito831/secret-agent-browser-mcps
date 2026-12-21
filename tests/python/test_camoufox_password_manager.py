@@ -27,6 +27,7 @@ PASSWORD_PREFS = {
     'signon.rememberSignons': True,
     'signon.autofillForms': True,
     'signon.autofillForms.http': False,
+    'signon.formlessCapture.enabled': True,
     'browser.formfill.enable': True,
     'browser.urlbar.autoFill': True,
     'extensions.formautofill.addresses.enabled': True,
@@ -428,6 +429,39 @@ class Cases:
             assert status == {'applied': False, 'reason': 'off'}, status
             assert 'CAMOUFOX_MCP_CONFIG' not in env2
             assert pathlib.Path(path).read_bytes() == before
+
+    def test_windows_no_launcher_arg(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            profile = str(root / 'profile')
+            user_cfg = root / 'user.json'
+            user_cfg.write_text(
+                json.dumps({'browser': {'launchOptions': {'args': ['--example']}}}),
+                encoding='utf-8',
+            )
+            before_bytes = user_cfg.read_bytes()
+            env = self.env(
+                root,
+                PLAYWRIGHT_MCP_USER_DATA_DIR=profile,
+                CAMOUFOX_MCP_CONFIG=str(user_cfg),
+            )
+            orig_platform = self.entry.sys.platform
+            try:
+                self.entry.sys.platform = 'win32'
+                result = self.entry.apply_windows_no_launcher(env=env)
+                assert result['applied'] is True, result
+                written = json.loads(pathlib.Path(env['CAMOUFOX_MCP_CONFIG']).read_text(encoding='utf-8'))
+                assert written['browser']['launchOptions']['args'] == ['--example', '-no-launcher'], written
+                assert user_cfg.read_bytes() == before_bytes
+                # Idempotent when already present.
+                again = self.entry.apply_windows_no_launcher(env=env)
+                assert again == {'applied': False, 'reason': 'already-present'}, again
+                # Non-Windows is a no-op.
+                self.entry.sys.platform = 'linux'
+                noop = self.entry.apply_windows_no_launcher(env=env)
+                assert noop == {'applied': False, 'reason': 'non-windows'}, noop
+            finally:
+                self.entry.sys.platform = orig_platform
 
 
 def main(argv):

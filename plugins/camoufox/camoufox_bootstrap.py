@@ -248,6 +248,78 @@ def password_probe(binary: str) -> dict:
     return _permission_state(binary, firefox_user_prefs={'toolkit.policies.perUserDir': True})
 
 
+def patch_omni_juggler(src: str, dst: str) -> dict:
+    """Guard Juggler's ``loadSubScript`` calls in a copy of ``omni.ja``.
+
+    Camoufox 156 ships ``modules/juggler/content/main.js`` and
+    ``modules/juggler/components/Juggler.js`` calling ``loadSubScript`` on
+    ``SimpleChannel.js`` (and ``Runtime.js``) unconditionally. When headed
+    startup initializes more than one frame/tab in the same process global
+    (e.g. ``browser.startup.page = 3`` restoring tabs), Firefox throws
+    ``SyntaxError: redeclaration of let SimpleChannel`` and breaks the Juggler
+    channel. Guarding those calls with ``typeof ... === 'undefined'`` fixes the
+    race inside the plugin-owned overlay without modifying the stock build or
+    any profile preference.
+    """
+    import os
+    import zipfile
+
+    replacements = {
+        'modules/juggler/content/main.js': [
+            (
+                "Services.scriptloader.loadSubScript('resource://gre/modules/juggler/SimpleChannel.js');",
+                "if (typeof SimpleChannel === 'undefined') Services.scriptloader.loadSubScript('resource://gre/modules/juggler/SimpleChannel.js');",
+            ),
+            (
+                "Services.scriptloader.loadSubScript('resource://gre/modules/juggler/content/Runtime.js');",
+                "if (typeof Runtime === 'undefined') Services.scriptloader.loadSubScript('resource://gre/modules/juggler/content/Runtime.js');",
+            ),
+        ],
+        'modules/juggler/components/Juggler.js': [
+            (
+                "Services.scriptloader.loadSubScript('resource://gre/modules/juggler/SimpleChannel.js');",
+                "if (typeof SimpleChannel === 'undefined') Services.scriptloader.loadSubScript('resource://gre/modules/juggler/SimpleChannel.js');",
+            ),
+        ],
+    }
+    changed = 0
+    with zipfile.ZipFile(src, 'r') as zin:
+        for member, pairs in replacements.items():
+            try:
+                text = zin.read(member).decode('utf-8')
+            except KeyError:
+                continue
+            for old, new in pairs:
+                if old in text and new not in text:
+                    changed += 1
+        if changed == 0:
+            return {'patched': False, 'changed': 0}
+        tmp = f'{dst}.tmp-{os.getpid()}'
+        try:
+            with zipfile.ZipFile(tmp, 'w') as zout:
+                for info in zin.infolist():
+                    data = zin.read(info.filename)
+                    if info.filename in replacements:
+                        text = data.decode('utf-8')
+                        for old, new in replacements[info.filename]:
+                            if old in text and new not in text:
+                                text = text.replace(old, new)
+                        data = text.encode('utf-8')
+                    new_info = zipfile.ZipInfo(info.filename, date_time=info.date_time)
+                    new_info.compress_type = info.compress_type
+                    new_info.external_attr = info.external_attr
+                    zout.writestr(new_info, data)
+            os.replace(tmp, dst)
+        except Exception:
+            try:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+    return {'patched': True, 'changed': changed}
+
+
 def main(argv: list[str]) -> int:
     # Camoufox prints download progress to stdout. Keep fd 1 for the path only by
     # pointing Python's stdout at stderr before anything imports camoufox.
@@ -271,15 +343,20 @@ def main(argv: list[str]) -> int:
             protocol_stdout.write(f'{json.dumps(function(argv[2]))}\n')
             protocol_stdout.flush()
             return 0
+        if len(argv) == 4 and argv[1] == 'patch-omni':
+            protocol_stdout.write(f'{json.dumps(patch_omni_juggler(argv[2], argv[3]))}\n')
+            protocol_stdout.flush()
+            return 0
         print(
             'usage: camoufox_bootstrap.py ensure-build <version> | binary-path <version> | '
-            'password-path | overlay-probe <executable> | password-probe <executable>',
+            'password-path | overlay-probe <executable> | password-probe <executable> | '
+            'patch-omni <src_omni_ja> <dst_omni_ja>',
             file=sys.stderr,
         )
         return USAGE_EXIT_STATUS
     except Exception as exc:  # noqa: BLE001 - one actionable line, never a traceback
         detail = f'{type(exc).__name__}: {exc}'
-        if 'overlay-probe' in argv or 'password-probe' in argv or 'password-path' in argv:
+        if any(name in argv for name in ('overlay-probe', 'password-probe', 'password-path', 'patch-omni')):
             protocol_stdout.write(f'{json.dumps({"state": "error", "detail": detail})}\n')
             protocol_stdout.flush()
         print(detail, file=sys.stderr)

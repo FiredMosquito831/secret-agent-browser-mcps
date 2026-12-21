@@ -100,6 +100,7 @@ export const CAMOUFOX_OVERLAY_STATE_VAR = 'STEALTH_CAMOUFOX_OVERLAY_STATE';
 export const CAMOUFOX_OVERLAY_STATE_APPLIED = 'applied';
 export const CAMOUFOX_OVERLAY_STATE_BLOCKED = 'blocked';
 export const CAMOUFOX_OVERLAY_STATE_STOCK = 'stock';
+export const CAMOUFOX_OVERLAY_RESULT_PREFIX = '[camoufox-overlay-result] ';
 
 // The search transform (2.17.0, widened 2.27.0). The build policy hides every
 // stock engine and points the default at a policy-only dummy, and this Camoufox
@@ -239,6 +240,7 @@ export const PASSWORD_MANAGER_PREFS = Object.freeze({
   'signon.rememberSignons': true,
   'signon.autofillForms': true,
   'signon.autofillForms.http': false,
+  'signon.formlessCapture.enabled': true,
   'browser.formfill.enable': true,
   'browser.urlbar.autoFill': true,
   'extensions.formautofill.addresses.enabled': true,
@@ -657,19 +659,20 @@ function blockedResult(options) {
   } = options;
   delete env[PASSWORD_MANAGER_STATE_VAR];
   env[CAMOUFOX_OVERLAY_STATE_VAR] = CAMOUFOX_OVERLAY_STATE_BLOCKED;
+  const record = {
+    version: PASSWORD_MANAGER_RECORD_VERSION,
+    engine: PASSWORD_MANAGER_ENGINE_ID,
+    status,
+    build: nonEmptyString(build) ? build : null,
+    ...(isPlainObject(extra) ? extra : {}),
+    overlay: nonEmptyString(overlayPath) ? overlayPath : null,
+    policyFile: nonEmptyString(policyFile) ? policyFile : null,
+    searchSource: 'blocked',
+    note,
+    checkedAt: timestamp(),
+  };
   try {
-    writePasswordPolicyRecord(pluginDataDir, {
-      version: PASSWORD_MANAGER_RECORD_VERSION,
-      engine: PASSWORD_MANAGER_ENGINE_ID,
-      status,
-      build: nonEmptyString(build) ? build : null,
-      ...(isPlainObject(extra) ? extra : {}),
-      overlay: nonEmptyString(overlayPath) ? overlayPath : null,
-      policyFile: nonEmptyString(policyFile) ? policyFile : null,
-      searchSource: 'blocked',
-      note,
-      checkedAt: timestamp(),
-    });
+    writePasswordPolicyRecord(pluginDataDir, record);
   } catch {
     // The report still works from this start's result; never fail the start.
   }
@@ -685,6 +688,7 @@ function blockedResult(options) {
     searchDefault: null,
     searchMigration: null,
     searchBackupFile: null,
+    record,
   };
 }
 
@@ -720,25 +724,26 @@ function stockResult({ env, pluginDataDir, status, build, key, log, overlayOps, 
       ? 'Saved logins: this Camoufox build does not lock the password manager off, so the stock build is used ' +
         'with the saved-login and autofill prefs and no overlay is created.'
       : null;
+  const writtenRecord = {
+    version: PASSWORD_MANAGER_RECORD_VERSION,
+    engine: PASSWORD_MANAGER_ENGINE_ID,
+    status,
+    build: nonEmptyString(build) ? build : null,
+    ...(isPlainObject(key) ? key : {}),
+    overlay: null,
+    policyFile: null,
+    mode: null,
+    verified: true,
+    checkedAt: timestamp(),
+    searchSource: 'stock',
+    searchDefault: null,
+    searchMigration: null,
+    searchBackupFile: null,
+    searchNote: null,
+    note,
+  };
   try {
-    writePasswordPolicyRecord(pluginDataDir, {
-      version: PASSWORD_MANAGER_RECORD_VERSION,
-      engine: PASSWORD_MANAGER_ENGINE_ID,
-      status,
-      build: nonEmptyString(build) ? build : null,
-      ...(isPlainObject(key) ? key : {}),
-      overlay: null,
-      policyFile: null,
-      mode: null,
-      verified: true,
-      checkedAt: timestamp(),
-      searchSource: 'stock',
-      searchDefault: null,
-      searchMigration: null,
-      searchBackupFile: null,
-      searchNote: null,
-      note,
-    });
+    writePasswordPolicyRecord(pluginDataDir, writtenRecord);
   } catch {
     // Never fail the start over the record.
   }
@@ -753,6 +758,7 @@ function stockResult({ env, pluginDataDir, status, build, key, log, overlayOps, 
     searchDefault: null,
     searchMigration: null,
     searchBackupFile: null,
+    record: writtenRecord,
   };
 }
 
@@ -945,6 +951,42 @@ async function applyCamoufoxOverlayLocked(options) {
       cleanStaleTemps({ pluginDataDir, ...overlayOps });
       tempDir = `${target}.tmp-${process.pid}-${randomToken()}`;
       const createdAt = timestamp();
+      const patchOmni =
+        typeof python === 'string' &&
+        python !== '' &&
+        typeof bootstrap === 'string' &&
+        bootstrap !== '' &&
+        overlayOps.patchOmni === undefined
+          ? (srcOmni, dstOmni) => {
+              const res = spawnSync(python, ['-I', bootstrap, 'patch-omni', srcOmni, dstOmni], {
+                encoding: 'utf8',
+                timeout: 60000,
+                windowsHide: true,
+              });
+              if (res === null || res.status !== 0) {
+                return false;
+              }
+              const lines = `${res.stdout ?? ''}`
+                .split(/\r?\n/u)
+                .map((line) => line.trim())
+                .filter(Boolean);
+              if (lines.length === 0) {
+                return false;
+              }
+              try {
+                const parsed = JSON.parse(lines[lines.length - 1]);
+                if (parsed?.patched === true) {
+                  log(
+                    `camoufox overlay: patched omni.ja Juggler redeclaration guard (${parsed.changed ?? 0} site(s))`,
+                  );
+                  return true;
+                }
+              } catch {
+                return false;
+              }
+              return false;
+            }
+          : overlayOps.patchOmni;
       marker = createOverlay({
         sourceDir,
         tempDir,
@@ -962,6 +1004,7 @@ async function applyCamoufoxOverlayLocked(options) {
           pluginOverlayFormat: OVERLAY_FORMAT,
         },
         ...overlayOps,
+        patchOmni,
       });
       swapOverlay({ tempDir, target, ...overlayOps, log });
       inspection = { ok: true, reason: null, needsFinalPolicy: true };
@@ -1081,7 +1124,7 @@ async function applyCamoufoxOverlayLocked(options) {
     const searchSource = searchActive ? 'overlay' : 'stock';
     const searchDefault = searchActive ? SEARCH_ENGINE_DEFAULT : null;
     const policyFile = overlayPolicyPath(target);
-    writePasswordPolicyRecord(pluginDataDir, {
+    const writtenRecord = {
       version: PASSWORD_MANAGER_RECORD_VERSION,
       engine: PASSWORD_MANAGER_ENGINE_ID,
       status: 'applied',
@@ -1104,7 +1147,8 @@ async function applyCamoufoxOverlayLocked(options) {
       searchBackupFile: migration.backup ?? null,
       searchNote: migration.note ?? null,
       note: null,
-    });
+    };
+    writePasswordPolicyRecord(pluginDataDir, writtenRecord);
     if (options.lease === true) leaseOverlay(target);
     if (passwordOn) {
       env[PASSWORD_MANAGER_STATE_VAR] = PASSWORD_MANAGER_STATE_OVERLAY;
@@ -1135,6 +1179,7 @@ async function applyCamoufoxOverlayLocked(options) {
       searchDefault,
       searchMigration: migration.status,
       searchBackupFile: migration.backup ?? null,
+      record: writtenRecord,
     };
   } catch (error) {
     if (probePolicyInstalled) {
