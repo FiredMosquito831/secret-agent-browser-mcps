@@ -296,19 +296,140 @@ def patch_omni_juggler(src: str, dst: str) -> dict:
             return {'patched': False, 'changed': 0}
         tmp = f'{dst}.tmp-{os.getpid()}'
         try:
-            with zipfile.ZipFile(tmp, 'w') as zout:
+            import struct
+            import zlib
+
+            entries = []
+            with open(src, 'rb') as fsrc, open(tmp, 'wb') as fdst:
                 for info in zin.infolist():
-                    data = zin.read(info.filename)
                     if info.filename in replacements:
+                        data = zin.read(info.filename)
                         text = data.decode('utf-8')
                         for old, new in replacements[info.filename]:
                             if old in text and new not in text:
                                 text = text.replace(old, new)
-                        data = text.encode('utf-8')
-                    new_info = zipfile.ZipInfo(info.filename, date_time=info.date_time)
-                    new_info.compress_type = info.compress_type
-                    new_info.external_attr = info.external_attr
-                    zout.writestr(new_info, data)
+                        new_data = text.encode('utf-8')
+                        new_crc = zlib.crc32(new_data) & 0xFFFFFFFF
+                        if info.compress_type == zipfile.ZIP_DEFLATED:
+                            comp = zlib.compressobj(zlib.Z_DEFAULT_COMPRESSION, zlib.DEFLATED, -zlib.MAX_WBITS)
+                            payload = comp.compress(new_data) + comp.flush()
+                        elif info.compress_type == zipfile.ZIP_STORED:
+                            payload = new_data
+                        else:
+                            raise ValueError(f'unsupported compression type {info.compress_type} for {info.filename}')
+                        name_bytes = info.filename.encode('utf-8') if (info.flag_bits & 0x800) else info.filename.encode('cp437')
+                        fsrc.seek(info.header_offset)
+                        lh = fsrc.read(30)
+                        if len(lh) != 30 or lh[:4] != b'PK\x03\x04':
+                            raise ValueError(f'invalid local file header for {info.filename}')
+                        lh_name_len, lh_extra_len = struct.unpack('<HH', lh[26:30])
+                        lh_extra = fsrc.read(lh_name_len + lh_extra_len)[lh_name_len:]
+                        # Clear data-descriptor bit (bit 3) since exact sizes/CRC are in the header
+                        flag_bits = info.flag_bits & ~0x8
+                        dos_time = (info.date_time[3] << 11) | (info.date_time[4] << 5) | (info.date_time[5] // 2)
+                        dos_date = ((info.date_time[0] - 1980) << 9) | (info.date_time[1] << 5) | info.date_time[2]
+                        new_offset = fdst.tell()
+                        fdst.write(
+                            struct.pack(
+                                '<4sHHHHHIIIHH',
+                                b'PK\x03\x04',
+                                info.extract_version,
+                                flag_bits,
+                                info.compress_type,
+                                dos_time,
+                                dos_date,
+                                new_crc,
+                                len(payload),
+                                len(new_data),
+                                len(name_bytes),
+                                len(lh_extra),
+                            )
+                            + name_bytes
+                            + lh_extra
+                            + payload
+                        )
+                        entries.append((info, new_offset, flag_bits, new_crc, len(payload), len(new_data), name_bytes))
+                    else:
+                        # Copy local header + extra + exact raw compressed stream verbatim
+                        # (zero recompression, zero create_system/flag_bits/metadata stripping).
+                        fsrc.seek(info.header_offset)
+                        lh = fsrc.read(30)
+                        if len(lh) != 30 or lh[:4] != b'PK\x03\x04':
+                            raise ValueError(f'invalid local file header for {info.filename}')
+                        lh_name_len, lh_extra_len = struct.unpack('<HH', lh[26:30])
+                        raw_name_extra = fsrc.read(lh_name_len + lh_extra_len)
+                        raw_payload = fsrc.read(info.compress_size)
+                        flag_bits = info.flag_bits & ~0x8
+                        dos_time = (info.date_time[3] << 11) | (info.date_time[4] << 5) | (info.date_time[5] // 2)
+                        dos_date = ((info.date_time[0] - 1980) << 9) | (info.date_time[1] << 5) | info.date_time[2]
+                        new_offset = fdst.tell()
+                        fdst.write(
+                            struct.pack(
+                                '<4sHHHHHIIIHH',
+                                b'PK\x03\x04',
+                                info.extract_version,
+                                flag_bits,
+                                info.compress_type,
+                                dos_time,
+                                dos_date,
+                                info.CRC,
+                                info.compress_size,
+                                info.file_size,
+                                lh_name_len,
+                                lh_extra_len,
+                            )
+                            + raw_name_extra
+                            + raw_payload
+                        )
+                        name_bytes = raw_name_extra[:lh_name_len]
+                        entries.append((info, new_offset, flag_bits, info.CRC, info.compress_size, info.file_size, name_bytes))
+                cd_offset = fdst.tell()
+                for info, new_offset, flag_bits, crc, csize, fsize, name_bytes in entries:
+                    dos_time = (info.date_time[3] << 11) | (info.date_time[4] << 5) | (info.date_time[5] // 2)
+                    dos_date = ((info.date_time[0] - 1980) << 9) | (info.date_time[1] << 5) | info.date_time[2]
+                    create_ver = (info.create_system << 8) | info.create_version
+                    extra = info.extra or b''
+                    comment = info.comment or b''
+                    fdst.write(
+                        struct.pack(
+                            '<4sHHHHHHIIIHHHHHII',
+                            b'PK\x01\x02',
+                            create_ver,
+                            info.extract_version,
+                            flag_bits,
+                            info.compress_type,
+                            dos_time,
+                            dos_date,
+                            crc,
+                            csize,
+                            fsize,
+                            len(name_bytes),
+                            len(extra),
+                            len(comment),
+                            info.volume,
+                            info.internal_attr,
+                            info.external_attr,
+                            new_offset,
+                        )
+                        + name_bytes
+                        + extra
+                        + comment
+                    )
+                cd_size = fdst.tell() - cd_offset
+                fdst.write(
+                    struct.pack(
+                        '<4sHHHHIIH',
+                        b'PK\x05\x06',
+                        0,
+                        0,
+                        len(entries),
+                        len(entries),
+                        cd_size,
+                        cd_offset,
+                        len(zin.comment or b''),
+                    )
+                    + (zin.comment or b'')
+                )
             os.replace(tmp, dst)
         except Exception:
             try:

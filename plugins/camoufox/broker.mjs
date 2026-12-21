@@ -54,10 +54,10 @@ import {
   sha256File,
 } from './lib/password-manager.mjs';
 import {
+  countLiveLeases,
   isRealDirectory,
   overlayPolicyPath,
   overlayRoot,
-  pruneStaleLeases,
   readOverlayMarker,
 } from './lib/camoufox-overlay.mjs';
 import { DATA_ROOT_SOURCES, launcherSettingsReport, resolveDataRoot } from './lib/launcher-settings.mjs';
@@ -2499,7 +2499,10 @@ function startBrowserWatch() {
 function noteBrowserAfterCall(pending, message) {
   const result = message !== null && typeof message === 'object' ? message.result : null;
   const failed = message?.error !== undefined || result?.isError === true;
-  if (!failed && result !== null && typeof result === 'object' && result._meta?.isClose === true) {
+  // camoufox-playwright-mcp legitimately returns isError: true together with
+  // _meta.isClose: true when browser_close encounters TargetClosedError while
+  // tearing down the browser. Honor the explicit close marker regardless.
+  if (result !== null && typeof result === 'object' && result._meta?.isClose === true) {
     noteBrowserClosed('close-meta');
     return;
   }
@@ -2971,7 +2974,7 @@ function overlayBlockingLeases(record) {
     return 0;
   }
   try {
-    return pruneStaleLeases(overlay).kept.length;
+    return countLiveLeases(overlay).kept.length;
   } catch {
     return 0;
   }
@@ -3837,7 +3840,30 @@ const UNUSABLE_BACKEND_SUBSTATES = new Set(['upstream-disconnected']);
 // call becomes the retry. On every healthy path backendSubstate is null and this
 // is exactly backendAlive().
 function backendUsable() {
-  return backendAlive() && !UNUSABLE_BACKEND_SUBSTATES.has(state.backendSubstate);
+  return (
+    backendAlive() &&
+    !UNUSABLE_BACKEND_SUBSTATES.has(state.backendSubstate) &&
+    !state.backend.retiredForClose &&
+    state.backend.state !== 'idle'
+  );
+}
+
+// Re-read the engine profile lock on status/capabilities calls so it never
+// contradicts live browserOpen after open/close/retire/respawn. Falls back to
+// the startup snapshot when no profile applies or the descriptor is absent.
+function currentEngineProfileLock() {
+  if (state.profile.engineLock === null) {
+    return null;
+  }
+  const dir = browserProfileDir();
+  if (dir === null || state.engine === null || state.engine.profileLock === undefined) {
+    return state.profile.engineLock;
+  }
+  try {
+    return readEngineProfileLock(dir, state.engine.profileLock);
+  } catch {
+    return state.profile.engineLock;
+  }
 }
 
 function backendDescription() {
@@ -5448,7 +5474,7 @@ function capabilitiesPayload(clientRoots) {
     profileLock: lockLifetimeFields(state.profile.lock, 'bridge'),
     ...(state.profile.engineLock === null
       ? {}
-      : { engineProfileLock: lockLifetimeFields(state.profile.engineLock, 'engine') }),
+      : { engineProfileLock: lockLifetimeFields(currentEngineProfileLock(), 'engine') }),
     // Copy start (2.12.0) and copy-keep (2.13.0), additive only in those modes.
     // profileCopy names the base, the session copy, the lock this session holds
     // on the base and the copy size; in copy-keep it also carries the pending
@@ -5672,7 +5698,7 @@ function statusPayload() {
     profileLock: lockLifetimeFields(state.profile.lock, 'bridge'),
     ...(state.profile.engineLock === null
       ? {}
-      : { engineProfileLock: lockLifetimeFields(state.profile.engineLock, 'engine') }),
+      : { engineProfileLock: lockLifetimeFields(currentEngineProfileLock(), 'engine') }),
     // Copy start (2.12.0) and copy-keep (2.13.0), additive only in those modes,
     // same values as browser_capabilities. profileSource is reported with it so a
     // status read alone shows where the base came from.
@@ -6816,10 +6842,19 @@ function handleClientRequest(message, rawLine) {
     if (!isCloseToolName(name)) {
       cancelRetireOnClose();
     }
-    if (!backendUsable() && state.backend.retiredForClose && state.child === null) {
+    if (!backendUsable() && state.backend.retiredForClose) {
+      // A tool call arrived while the retired launcher was already draining (the
+      // 0-1500 ms window after stdin.end()) or after it exited. Replace it cleanly
+      // instead of writing into a closing pipe or skipping respawn.
+      const retiring = state.child;
       state.backend.retiredForClose = false;
       state.backendSubstate = null;
       state.initializeAnsweredAt = null;
+      if (retiring !== null && retiring.exitCode === null && retiring.signalCode === null) {
+        log(`browser-close retire: replacing draining launcher pid=${retiring.pid} for "${String(name)}"`);
+        killBackendTree(retiring);
+      }
+      state.child = null;
       log(`browser-close retire: restarting launcher for next tool call "${String(name)}"`);
       startBackend();
       if (state.child === null) {

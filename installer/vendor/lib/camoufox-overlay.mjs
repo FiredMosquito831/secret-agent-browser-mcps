@@ -372,9 +372,14 @@ export function createOverlay(options) {
         sourceStatsBefore = statSync(source);
         if (patchOmni(source, destination) === true && existsSync(destination)) {
           patched = true;
+        } else {
+          log('camoufox overlay: omni.ja patch hook declined to patch; falling back to stock omni.ja');
         }
-      } catch {
+      } catch (patchError) {
         patched = false;
+        log(
+          `camoufox overlay: omni.ja patch failed (${patchError?.message ?? String(patchError)}); falling back to stock omni.ja`,
+        );
       }
     }
     let linked = !patched;
@@ -614,10 +619,15 @@ function livePid(pid) {
 // command line is the identity check; an unknown kind returns null and the
 // caller fails closed (keeps the lease). Non-Windows has no such probe: the
 // overlay itself is Windows-only, so pid liveness remains the rule there.
+const PROCESS_KIND_TTL_MS = 5000;
 const processKindCache = new Map();
 function defaultProcessKind(pid) {
   if (process.platform !== 'win32' || !Number.isInteger(pid) || pid < 1) return null;
-  if (processKindCache.has(pid)) return processKindCache.get(pid);
+  const now = Date.now();
+  const cached = processKindCache.get(pid);
+  if (cached !== undefined && now - cached.at < PROCESS_KIND_TTL_MS) {
+    return cached.kind;
+  }
   let kind = null;
   try {
     const filter = `ProcessId=${pid}`;
@@ -636,8 +646,51 @@ function defaultProcessKind(pid) {
   } catch {
     kind = null;
   }
-  processKindCache.set(pid, kind);
+  processKindCache.set(pid, { kind, at: now });
   return kind;
+}
+
+function classifyOverlayLease(file, pidAlive, processKind) {
+  const lease = readJsonFile(file);
+  if (lease?.engine !== OVERLAY_ENGINE || !Number.isInteger(lease?.pid) || lease.pid < 1) {
+    return 'stale';
+  }
+  if (lease.pid === process.pid) {
+    return 'live';
+  }
+  if (!pidAlive(lease.pid)) {
+    return 'stale';
+  }
+  let kind = null;
+  try {
+    kind = processKind(lease.pid);
+  } catch {
+    kind = null;
+  }
+  return kind === 'other' ? 'stale' : 'live';
+}
+
+// Read-only classification of overlay lease files (used by status/capabilities
+// endpoints so diagnostic reads never mutate disk).
+export function countLiveLeases(target, pidAlive = livePid, processKind = defaultProcessKind) {
+  const stale = [];
+  const kept = [];
+  let names;
+  try {
+    names = readdirSync(target);
+  } catch {
+    return { stale, kept };
+  }
+  for (const name of names) {
+    if (!/^\.session-\d+\.json$/u.test(name)) continue;
+    const state = classifyOverlayLease(path.join(target, name), pidAlive, processKind);
+    if (state === 'stale') {
+      stale.push(name);
+    } else {
+      kept.push(name);
+    }
+  }
+  return { stale, kept };
 }
 
 // Remove lease files that no longer protect a running overlay session: corrupt
@@ -657,23 +710,7 @@ export function pruneStaleLeases(target, pidAlive = livePid, processKind = defau
   for (const name of names) {
     if (!/^\.session-\d+\.json$/u.test(name)) continue;
     const file = path.join(target, name);
-    const lease = readJsonFile(file);
-    let stale = false;
-    if (lease?.engine !== OVERLAY_ENGINE || !Number.isInteger(lease?.pid) || lease.pid < 1) {
-      stale = true;
-    } else if (lease.pid === process.pid) {
-      stale = false;
-    } else if (!pidAlive(lease.pid)) {
-      stale = true;
-    } else {
-      let kind = null;
-      try {
-        kind = processKind(lease.pid);
-      } catch {
-        kind = null;
-      }
-      stale = kind === 'other';
-    }
+    const stale = classifyOverlayLease(file, pidAlive, processKind) === 'stale';
     if (!stale) {
       kept.push(name);
       continue;
