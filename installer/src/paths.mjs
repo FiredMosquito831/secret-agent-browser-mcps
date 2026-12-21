@@ -33,6 +33,16 @@ export function resolveDataRoot(options = {}, context = makeContext()) {
   return { path: join(context.homedir, DEFAULT_DATA_ROOT_NAME), source: 'default' };
 }
 
+export function isInsideClaudePluginData(candidatePath, context = makeContext()) {
+  if (typeof candidatePath !== 'string' || candidatePath.trim() === '') return false;
+  const pluginDataRoot = resolve(join(context.homedir, '.claude', 'plugins', 'data'));
+  const target = resolve(candidatePath);
+  const fold = context.platform === 'win32';
+  const base = norm(fold ? pluginDataRoot.toLowerCase() : pluginDataRoot).replace(/\/+$/, '');
+  const full = norm(fold ? target.toLowerCase() : target).replace(/\/+$/, '');
+  return full === base || full.startsWith(`${base}/`);
+}
+
 export function shimPath(dataRoot) {
   return join(resolve(dataRoot), 'bin', 'run.mjs');
 }

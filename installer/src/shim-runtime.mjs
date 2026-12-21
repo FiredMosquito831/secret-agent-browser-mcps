@@ -142,6 +142,9 @@ export async function composeEnvironment({
   }
   childEnv.STEALTH_DATA_DIR = root;
   childEnv.STEALTH_HARNESS = harness;
+  // Never let an ambient CLAUDE_PLUGIN_DATA (e.g. launching Codex or Antigravity
+  // from inside a Claude Code terminal) hijack this sabm shim's data root.
+  delete childEnv.CLAUDE_PLUGIN_DATA;
   const brokerReport = documents.enabled
     ? precedence.settingsPrecedenceReport({}, { ...layered, documents: documents.documents, settingsLevel })
     : null;
