@@ -991,19 +991,31 @@ async function applyCamoufoxOverlayLocked(options) {
     }
   }
 
+  // The shared record describes the last attempt, not the integrity of this
+  // overlay. A busy start can overwrite it while other launchers still use a
+  // verified tree. Inspection already checked the marker against the exact
+  // source build and policy hashes; only reuse its proof with the final policy.
+  const markerVerified =
+    inspection.ok &&
+    !inspection.needsFinalPolicy &&
+    nonEmptyString(marker?.verifiedAt) &&
+    Number.isFinite(Date.parse(marker.verifiedAt));
   const verifiedForThisKey =
-    earlier !== null &&
-    earlier.status === 'applied' &&
-    earlier.verified === true &&
-    recordMatchesKey(earlier, key) &&
-    sameOverlayPath(earlier.overlay, target) &&
-    (earlier.mode === 'hardlink' || earlier.mode === 'copy');
+    markerVerified ||
+    (earlier !== null &&
+      earlier.status === 'applied' &&
+      earlier.verified === true &&
+      recordMatchesKey(earlier, key) &&
+      sameOverlayPath(earlier.overlay, target) &&
+      (earlier.mode === 'hardlink' || earlier.mode === 'copy'));
 
+  let probePolicyInstalled = false;
   try {
-    if (!verifiedForThisKey && overlayInUse(target))
+    if ((!verifiedForThisKey || inspection.needsFinalPolicy) && overlayInUse(target))
       throw new Error('the overlay is in use and cannot be probed');
     if (!verifiedForThisKey) {
       writeFileAtomic(overlayPolicyPath(target), probeText);
+      probePolicyInstalled = true;
       log('camoufox overlay: verifying that Firefox reads the overlay policy (one short headless start).');
       const probeResult = await probe({
         env,
@@ -1014,6 +1026,7 @@ async function applyCamoufoxOverlayLocked(options) {
       // Always restore the final policy, so a leftover overlay can never carry
       // the temporary verification policy into a user session.
       writeFileAtomic(overlayPolicyPath(target), managedText);
+      probePolicyInstalled = false;
       if (probeResult === null || typeof probeResult !== 'object' || probeResult.state !== 'denied') {
         const definitive =
           probeResult !== null && typeof probeResult === 'object' && probeResult.state === 'prompt';
@@ -1124,10 +1137,12 @@ async function applyCamoufoxOverlayLocked(options) {
       searchBackupFile: migration.backup ?? null,
     };
   } catch (error) {
-    try {
-      writeFileAtomic(overlayPolicyPath(target), managedText);
-    } catch {
-      // The overlay may be gone; the stock build still starts.
+    if (probePolicyInstalled) {
+      try {
+        writeFileAtomic(overlayPolicyPath(target), managedText);
+      } catch {
+        // Retry on a subsequent start if restoration failed.
+      }
     }
     const detail = error instanceof Error ? error.message : String(error);
     return blockedResult({

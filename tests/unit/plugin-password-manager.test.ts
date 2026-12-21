@@ -3,6 +3,7 @@ import {
   chmodSync,
   copyFileSync,
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -466,7 +467,7 @@ describe('password_manager in the shipped manifests', () => {
         version: string;
         userConfig: Record<string, { type?: string; default?: unknown; description?: string }>;
       };
-      expect(plugin.version).toBe('2.29.0');
+      expect(plugin.version).toBe('2.29.1');
       const setting = plugin.userConfig.password_manager;
       expect(setting, `${name} declares password_manager`).toBeDefined();
       expect(setting.type).toBe('boolean');
@@ -549,7 +550,7 @@ describe('password_manager in the shipped manifests', () => {
       expect(readme).toContain('search.json.mozlz4');
     }
     expect(readFileSync(path.join(universalDir, 'README.md'), 'utf8')).toContain('native-unavailable');
-    expect(readFileSync(path.join(camoufoxDir, 'README.md'), 'utf8')).toContain('**2.29.0**');
+    expect(readFileSync(path.join(camoufoxDir, 'README.md'), 'utf8')).toContain('**2.29.1**');
   });
 });
 
@@ -1630,11 +1631,13 @@ describe('the overlay session leases', () => {
   it('recovers an unverified overlay after a dead launcher lease is pruned', async () => {
     const fixture = buildFixture();
     expect((await runApply(fixture)).result.status).toBe('applied');
-    // Forget the applied record, so the next start must consult overlayInUse,
-    // and leave a lease from a launcher that is gone (taskkill /F, crash).
+    // Invalidate both proofs so the next start must consult overlayInUse.
     rmSync(path.join(fixture.pluginData, 'config', 'camoufox', 'password-manager.json'), {
       force: true,
     });
+    const markerPath = path.join(fixture.target, overlays.OVERLAY_MARKER_FILENAME);
+    const marker = JSON.parse(readFileSync(markerPath, 'utf8')) as OverlayMarker;
+    writeFileSync(markerPath, JSON.stringify({ ...marker, verifiedAt: null }));
     const deadLease = `.session-${DEAD_PID}.json`;
     writeLease(fixture.target, deadLease, { engine: 'camoufox', pid: DEAD_PID });
     const second = await runApply(fixture);
@@ -1665,10 +1668,13 @@ describe('the overlay session leases', () => {
   it('keeps the probe blocked while a live lease holds the overlay, then applies once released', async () => {
     const fixture = buildFixture();
     await runApply(fixture);
-    // Forget the applied record, so the next start must consult overlayInUse.
+    // Invalidate both proofs so the next start must consult overlayInUse.
     rmSync(path.join(fixture.pluginData, 'config', 'camoufox', 'password-manager.json'), {
       force: true,
     });
+    const markerPath = path.join(fixture.target, overlays.OVERLAY_MARKER_FILENAME);
+    const marker = JSON.parse(readFileSync(markerPath, 'utf8')) as OverlayMarker;
+    writeFileSync(markerPath, JSON.stringify({ ...marker, verifiedAt: null }));
     const ownLease = `.session-${process.pid}.json`;
     writeLease(fixture.target, ownLease, { engine: 'camoufox', pid: process.pid });
     const blocked = await runApply(fixture);
@@ -1681,6 +1687,163 @@ describe('the overlay session leases', () => {
     const recovered = await runApply(fixture);
     expect(recovered.result.status).toBe('applied');
     expect(recovered.probeCalls).toBe(1);
+  });
+
+  it('reuses a matching verified overlay under a live lease after busy, transient, or missing status without writing the policy', async () => {
+    const fixture = buildFixture();
+    const first = await runApply(fixture);
+    expect(first.result.status).toBe('applied');
+    expect(first.probeCalls).toBe(1);
+    const ownLease = `.session-${process.pid}.json`;
+    writeLease(fixture.target, ownLease, { engine: 'camoufox', pid: process.pid });
+
+    const policyPath = overlays.overlayPolicyPath(fixture.target);
+    const sentinel = path.join(fixture.root, `policy-sentinel-${process.pid}`);
+    linkSync(policyPath, sentinel);
+    const initialIno = statSync(sentinel, { bigint: true }).ino;
+    const initialBytes = readFileSync(sentinel);
+
+    // 1. A competing start hits the operation lock and overwrites the shared record with `busy`.
+    const lockFile = path.join(fixture.pluginData, 'config', 'camoufox', '.overlay-operation.json');
+    mkdirSync(path.dirname(lockFile), { recursive: true });
+    writeFileSync(lockFile, JSON.stringify({ engine: 'camoufox', pid: process.pid }));
+    const busy = await runApply(fixture, {
+      step: (options) => library.applyCamoufoxOverlay({ ...options, lockTimeoutMs: 60 }),
+    });
+    expect(busy.result.status).toBe('blocked-by-overlay');
+    expect(record(fixture)).toMatchObject({ status: 'blocked-by-overlay', failure: 'busy' });
+    rmSync(lockFile, { force: true });
+
+    const afterBusy = await runApply(fixture);
+    expect(afterBusy.result.status).toBe('applied');
+    expect(afterBusy.result.executable).toBe(overlays.overlayExecutablePath(fixture.target));
+    expect(afterBusy.probeCalls).toBe(0);
+    expect(afterBusy.env.STEALTH_PASSWORD_MANAGER_STATE).toBe('overlay');
+    expect(afterBusy.env.STEALTH_CAMOUFOX_OVERLAY_STATE).toBe('applied');
+    expect(record(fixture)).toMatchObject({ status: 'applied', verified: true });
+    expect(statSync(policyPath, { bigint: true }).ino).toBe(initialIno);
+    expect(readFileSync(policyPath)).toEqual(initialBytes);
+    expect(existsSync(path.join(fixture.target, ownLease))).toBe(true);
+
+    // 2. A transient blocked record from another start does not prevent reuse.
+    const recordPath = path.join(fixture.pluginData, 'config', 'camoufox', 'password-manager.json');
+    const prev = record(fixture) ?? {};
+    writeFileSync(
+      recordPath,
+      `${JSON.stringify(
+        {
+          ...prev,
+          status: 'blocked-by-overlay',
+          failure: 'transient',
+          verified: false,
+          note: 'Camoufox overlay: the verification or record could not be completed (the overlay is in use and cannot be probed)',
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    const afterTransient = await runApply(fixture);
+    expect(afterTransient.result.status).toBe('applied');
+    expect(afterTransient.result.executable).toBe(overlays.overlayExecutablePath(fixture.target));
+    expect(afterTransient.probeCalls).toBe(0);
+    expect(afterTransient.env.STEALTH_PASSWORD_MANAGER_STATE).toBe('overlay');
+    expect(statSync(policyPath, { bigint: true }).ino).toBe(initialIno);
+
+    // 3. A missing status record still reuses the marker-verified final overlay.
+    rmSync(recordPath, { force: true });
+    const afterMissing = await runApply(fixture);
+    expect(afterMissing.result.status).toBe('applied');
+    expect(afterMissing.result.executable).toBe(overlays.overlayExecutablePath(fixture.target));
+    expect(afterMissing.probeCalls).toBe(0);
+    expect(afterMissing.env.STEALTH_PASSWORD_MANAGER_STATE).toBe('overlay');
+    expect(statSync(policyPath, { bigint: true }).ino).toBe(initialIno);
+    expect(existsSync(path.join(fixture.target, ownLease))).toBe(true);
+
+    rmSync(sentinel, { force: true });
+    overlays.releaseOverlay(fixture.target);
+  });
+
+  it('does not reuse an unverified or invalid-timestamp marker under a live lease and does not write its policy', async () => {
+    for (const badVerifiedAt of [null, 'not-a-date']) {
+      const fixture = buildFixture();
+      await runApply(fixture);
+      const recordPath = path.join(fixture.pluginData, 'config', 'camoufox', 'password-manager.json');
+      rmSync(recordPath, { force: true });
+      const markerPath = path.join(fixture.target, overlays.OVERLAY_MARKER_FILENAME);
+      const marker = JSON.parse(readFileSync(markerPath, 'utf8')) as OverlayMarker;
+      writeFileSync(markerPath, JSON.stringify({ ...marker, verifiedAt: badVerifiedAt }));
+
+      const policyPath = overlays.overlayPolicyPath(fixture.target);
+      const sentinel = path.join(fixture.root, `policy-unverified-${process.pid}`);
+      linkSync(policyPath, sentinel);
+      const initialIno = statSync(sentinel, { bigint: true }).ino;
+      const ownLease = `.session-${process.pid}.json`;
+      writeLease(fixture.target, ownLease, { engine: 'camoufox', pid: process.pid });
+
+      const blocked = await runApply(fixture);
+      expect(blocked.result.status).toBe('blocked-by-overlay');
+      expect(blocked.result.executable).toBe(fixture.binary);
+      expect(blocked.probeCalls).toBe(0);
+      expect(blocked.logs.join('\n')).toContain('in use');
+      expect(statSync(policyPath, { bigint: true }).ino).toBe(initialIno);
+      expect(existsSync(path.join(fixture.target, ownLease))).toBe(true);
+
+      rmSync(sentinel, { force: true });
+      overlays.releaseOverlay(fixture.target);
+    }
+  });
+
+  it('still honours a definitive same-key probe failure even when a verified marker exists', async () => {
+    const fixture = buildFixture();
+    expect((await runApply(fixture)).result.status).toBe('applied');
+    const prev = record(fixture) ?? {};
+    const recordPath = path.join(fixture.pluginData, 'config', 'camoufox', 'password-manager.json');
+    writeFileSync(
+      recordPath,
+      `${JSON.stringify(
+        {
+          ...prev,
+          status: 'blocked-by-overlay',
+          failure: 'probe',
+          verified: false,
+          note: 'Camoufox overlay: the overlay build was created but Firefox did not read its policy',
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    const ownLease = `.session-${process.pid}.json`;
+    writeLease(fixture.target, ownLease, { engine: 'camoufox', pid: process.pid });
+
+    const blocked = await runApply(fixture);
+    expect(blocked.result.status).toBe('blocked-by-overlay');
+    expect(blocked.result.executable).toBe(fixture.binary);
+    expect(blocked.probeCalls).toBe(0);
+    expect(record(fixture)).toMatchObject({ status: 'blocked-by-overlay', failure: 'probe' });
+    overlays.releaseOverlay(fixture.target);
+  });
+
+  it('does not overwrite a held overlay policy when only the probe policy is on disk', async () => {
+    const fixture = buildFixture();
+    expect((await runApply(fixture)).result.status).toBe('applied');
+    const policyPath = overlays.overlayPolicyPath(fixture.target);
+    writeFileSync(policyPath, PROBE_TEXT);
+    const sentinel = path.join(fixture.root, `policy-probe-${process.pid}`);
+    linkSync(policyPath, sentinel);
+    const initialIno = statSync(sentinel, { bigint: true }).ino;
+    const ownLease = `.session-${process.pid}.json`;
+    writeLease(fixture.target, ownLease, { engine: 'camoufox', pid: process.pid });
+
+    const blocked = await runApply(fixture);
+    expect(blocked.result.status).toBe('blocked-by-overlay');
+    expect(blocked.result.executable).toBe(fixture.binary);
+    expect(blocked.probeCalls).toBe(0);
+    expect(blocked.logs.join('\n')).toContain('in use');
+    expect(statSync(policyPath, { bigint: true }).ino).toBe(initialIno);
+    expect(readFileSync(policyPath, 'utf8')).toBe(PROBE_TEXT);
+
+    rmSync(sentinel, { force: true });
+    overlays.releaseOverlay(fixture.target);
   });
 });
 
