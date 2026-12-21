@@ -150,10 +150,14 @@ export const DEFAULT_HOLDER_BUDGET_MS = 30_000;
 // 25 -> 50 -> 100 -> 250 ms, then 250 ms until the budget. The idle Windows path
 // completes on the first few probes; only a loaded machine spends the budget.
 const BACKOFF_MS = [25, 50, 100, 250];
+// Short bounded retry for POSIX chmod-based probing: retries transient runner
+// hiccups while failing/skipping fast (<200 ms) as root or on mode-ignoring FS.
+const POSIX_RETRY_BACKOFF_MS = [25, 50, 100];
 // The holder is a synchronous PowerShell command with a sleeping body; it is
 // never expected to outlive a test, but a forgotten one must not run for hours.
 const HOLDER_LIFETIME_SECONDS = 120;
 const STOP_GRACE_MS = 3_000;
+const STDOUT_TAIL_CHARS = 8_192;
 const STDERR_TAIL_CHARS = 8_192;
 const MESSAGE_STDERR_CHARS = 600;
 
@@ -259,6 +263,7 @@ export async function holdEngineLock(
       file,
       profileDir,
       descriptor,
+      budgetMs,
       diagnostics,
       onUnsupported,
       startedAt,
@@ -317,6 +322,7 @@ interface FileModeOptions {
   file: string;
   profileDir: string;
   descriptor: EngineLockDescriptor;
+  budgetMs: number;
   diagnostics: Record<string, unknown>;
   onUnsupported: 'skip' | 'fail';
   startedAt: number;
@@ -324,13 +330,14 @@ interface FileModeOptions {
 
 // POSIX has no mandatory locking; the equivalent the product reads as live is a
 // file it cannot open for writing (mode 0400 -> EACCES, one of
-// `ENGINE_LOCK_LIVE_CODES`). A chmod is synchronous, so one probe settles both
-// "held" and "the mode was honoured"; retrying could not change the answer.
+// `ENGINE_LOCK_LIVE_CODES`). Retry with a short bounded backoff so a transient
+// hiccup on a loaded runner does not flake, while root / CAP_DAC_OVERRIDE /
+// mode-ignoring filesystems still fail or skip within ~175 ms.
 async function holdWithFileMode(
   testContext: LockHolderTestContext,
   options: FileModeOptions,
 ): Promise<LockHolder> {
-  const { file, profileDir, descriptor, diagnostics, onUnsupported, startedAt } = options;
+  const { file, profileDir, descriptor, budgetMs, diagnostics, onUnsupported, startedAt } = options;
   const originalMode = statSync(file).mode & 0o777;
   let stopped = false;
   const stop = async (): Promise<void> => {
@@ -347,25 +354,55 @@ async function holdWithFileMode(
   registerHolderStop(testContext, stop);
 
   chmodSync(file, 0o400);
-  // Test-only platform injection: the POSIX chmod route needs the product's
-  // Windows-name probe (`lockfile`/`parent.lock`) to prove `live` here. The third
-  // positional argument bypasses only this holder check, never a product start.
-  const probe = profileProbe.readEngineProfileLock(profileDir, descriptor, 'win32');
-  if (probe.state !== 'live') {
-    await stop();
-    return unsupported(
-      testContext,
-      onUnsupported,
-      'mode-not-honoured',
-      `the engine lock ${file} was chmod 0400 but the product still reads it as ${probe.state}` +
-        `${probe.error === null ? '' : ` (${probe.error})`}: this platform does not enforce the file ` +
-        `mode for this user (root and CAP_DAC_OVERRIDE ignore it). platform=${process.platform} ` +
-        'route=posix-mode',
-      { ...diagnostics, lastProbe: probe.state, lastError: probe.error },
-    );
+  const maxAttempts = POSIX_RETRY_BACKOFF_MS.length + 1;
+  let attempts = 0;
+  let lastProbe: EngineProfileLockRead;
+  for (;;) {
+    attempts += 1;
+    // Test-only platform injection: the POSIX chmod route needs the product's
+    // Windows-name probe (`lockfile`/`parent.lock`) to prove `live` here. The third
+    // positional argument bypasses only this holder check, never a product start.
+    lastProbe = profileProbe.readEngineProfileLock(profileDir, descriptor, 'win32');
+    if (lastProbe.state === 'live') {
+      break;
+    }
+    const elapsedMs = Date.now() - startedAt;
+    if (attempts >= maxAttempts || elapsedMs >= budgetMs) {
+      await stop();
+      return unsupported(
+        testContext,
+        onUnsupported,
+        'mode-not-honoured',
+        `the engine lock ${file} was chmod 0400 but the product still reads it as ${lastProbe.state}` +
+          `${lastProbe.error === null ? '' : ` (${lastProbe.error})`}: this platform does not enforce the file ` +
+          `mode for this user (root and CAP_DAC_OVERRIDE ignore it). platform=${process.platform} ` +
+          `route=posix-mode pid=null elapsedMs=${elapsedMs} attempts=${attempts} exitCode=null ` +
+          `stdout="" stderr="" lastError=${lastProbe.error ?? 'none'}`,
+        {
+          ...diagnostics,
+          pid: null,
+          elapsedMs,
+          attempts,
+          exitCode: null,
+          stdoutTail: '',
+          stderrTail: '',
+          lastProbe: lastProbe.state,
+          lastError: lastProbe.error,
+        },
+      );
+    }
+    const waitMs = Math.min(POSIX_RETRY_BACKOFF_MS[attempts - 1], budgetMs - elapsedMs);
+    await sleep(waitMs);
   }
   const setupMs = Date.now() - startedAt;
-  return { pid: null, route: 'posix-mode', attempts: 1, setupMs, stop };
+  if (attempts > 1) {
+    // A flaky-looking pass must be visible in the log, never silent.
+    console.warn(
+      `[engine-lock-holder] ${path.basename(file)} was read live after ${attempts} probe attempts in ` +
+        `${setupMs} ms (route=posix-mode pid=null)`,
+    );
+  }
+  return { pid: null, route: 'posix-mode', attempts, setupMs, stop };
 }
 
 interface WindowsHolderState {
@@ -373,6 +410,7 @@ interface WindowsHolderState {
   child: ChildProcess;
   exit: { code: number | null; signal: NodeJS.Signals | null } | null;
   error: Error | null;
+  stdout: string;
   stderr: string;
 }
 
@@ -382,6 +420,7 @@ interface WindowsHolder {
   spawnError: () => Error | null;
   exitInfo: () => { code: number | null; signal: NodeJS.Signals | null } | null;
   alive: () => boolean;
+  stdoutTail: () => string;
   stderrTail: () => string;
 }
 
@@ -416,6 +455,7 @@ function startWindowsHolder(file: string, route: LockHolderRoute): WindowsHolder
     child,
     exit: null,
     error: null,
+    stdout: '',
     stderr: '',
   };
   let stopped = false;
@@ -426,9 +466,16 @@ function startWindowsHolder(file: string, route: LockHolderRoute): WindowsHolder
   child.once('error', (error) => {
     state.error = error;
   });
-  // `held` on stdout is not a criterion; the product probe is. Draining it keeps
-  // the pipe from filling on a long-lived holder.
-  child.stdout?.resume();
+  // `held` on stdout is not a criterion (the product probe is), but draining and
+  // keeping a bounded tail both avoids filling the pipe and shows in diagnostics
+  // whether PowerShell reached `Write-Output held` before failing or timing out.
+  child.stdout?.setEncoding('utf8');
+  child.stdout?.on('data', (chunk: string) => {
+    state.stdout = `${state.stdout}${chunk}`;
+    if (state.stdout.length > STDOUT_TAIL_CHARS) {
+      state.stdout = state.stdout.slice(-STDOUT_TAIL_CHARS);
+    }
+  });
   child.stderr?.setEncoding('utf8');
   child.stderr?.on('data', (chunk: string) => {
     state.stderr = `${state.stderr}${chunk}`;
@@ -457,6 +504,7 @@ function startWindowsHolder(file: string, route: LockHolderRoute): WindowsHolder
     spawnError: () => state.error,
     exitInfo: () => state.exit,
     alive: () => state.error === null && state.exit === null,
+    stdoutTail: () => state.stdout,
     stderrTail: () => state.stderr,
   };
 }
@@ -513,12 +561,26 @@ async function holdWithWindowsHandle(
   const pid = holder.pid;
   if (pid === null) {
     const spawnError = await waitForSpawnFailure(holder);
+    const elapsedMs = Date.now() - startedAt;
+    const exit = holder.exitInfo();
     await holder.stop();
     throw new EngineLockHolderError(
       'spawn-failed',
       `the engine lock holder could not start${spawnError === null ? '' : `: ${spawnError.message}`}. ` +
-        `platform=${process.platform} route=${route} file=${file}`,
-      { ...diagnostics, spawnError: spawnError === null ? null : spawnError.message },
+        `platform=${process.platform} route=${route} pid=null elapsedMs=${elapsedMs} ` +
+        `exitCode=${String(exit?.code ?? null)} stdout="${oneLine(holder.stdoutTail(), MESSAGE_STDERR_CHARS)}" ` +
+        `stderr="${oneLine(holder.stderrTail(), MESSAGE_STDERR_CHARS)}" ` +
+        `lastError=${spawnError === null ? 'none' : spawnError.message} file=${file}`,
+      {
+        ...diagnostics,
+        pid: null,
+        elapsedMs,
+        exitCode: exit?.code ?? null,
+        stdoutTail: holder.stdoutTail(),
+        stderrTail: holder.stderrTail(),
+        spawnError: spawnError === null ? null : spawnError.message,
+        lastError: spawnError === null ? null : spawnError.message,
+      },
     );
   }
 
@@ -530,13 +592,28 @@ async function holdWithWindowsHandle(
       if (lastProbe.state === 'live') {
         break;
       }
+      const elapsedMs = Date.now() - startedAt;
       const spawnError = holder.spawnError();
       if (spawnError !== null) {
+        const exit = holder.exitInfo();
         throw new EngineLockHolderError(
           'spawn-failed',
           `the engine lock holder could not start: ${spawnError.message}. platform=${process.platform} ` +
-            `route=${route} attempts=${attempts} lastProbe=${lastProbe.state} file=${file}`,
-          { ...diagnostics, attempts, lastProbe: lastProbe.state, lastError: spawnError.message },
+            `route=${route} pid=${pid} elapsedMs=${elapsedMs} exitCode=${String(exit?.code ?? null)} ` +
+            `attempts=${attempts} lastProbe=${lastProbe.state} lastError=${spawnError.message} ` +
+            `stdout="${oneLine(holder.stdoutTail(), MESSAGE_STDERR_CHARS)}" ` +
+            `stderr="${oneLine(holder.stderrTail(), MESSAGE_STDERR_CHARS)}" file=${file}`,
+          {
+            ...diagnostics,
+            pid,
+            elapsedMs,
+            exitCode: exit?.code ?? null,
+            attempts,
+            lastProbe: lastProbe.state,
+            lastError: spawnError.message,
+            stdoutTail: holder.stdoutTail(),
+            stderrTail: holder.stderrTail(),
+          },
         );
       }
       const exit = holder.exitInfo();
@@ -544,37 +621,45 @@ async function holdWithWindowsHandle(
         throw new EngineLockHolderError(
           'holder-exited',
           `the engine lock holder exited before the product read ${file} live: ` +
-            `platform=${process.platform} route=${route} pid=${pid} exitCode=${String(exit.code)} ` +
-            `signal=${String(exit.signal)} attempts=${attempts} lastProbe=${lastProbe.state} ` +
-            `lastError=${lastProbe.error ?? 'none'} stderr="${oneLine(holder.stderrTail(), MESSAGE_STDERR_CHARS)}" ` +
-            `file=${file}`,
+            `platform=${process.platform} route=${route} pid=${pid} elapsedMs=${elapsedMs} ` +
+            `exitCode=${String(exit.code)} signal=${String(exit.signal)} attempts=${attempts} ` +
+            `lastProbe=${lastProbe.state} lastError=${lastProbe.error ?? 'none'} ` +
+            `stdout="${oneLine(holder.stdoutTail(), MESSAGE_STDERR_CHARS)}" ` +
+            `stderr="${oneLine(holder.stderrTail(), MESSAGE_STDERR_CHARS)}" file=${file}`,
           {
             ...diagnostics,
             pid,
+            elapsedMs,
+            exitCode: exit.code,
             attempts,
             exit,
             lastProbe: lastProbe.state,
             lastError: lastProbe.error,
+            stdoutTail: holder.stdoutTail(),
             stderrTail: holder.stderrTail(),
           },
         );
       }
-      const elapsedMs = Date.now() - startedAt;
       if (elapsedMs >= budgetMs) {
         throw new EngineLockHolderError(
           'probe-not-live',
           `the engine lock holder did not make the product read ${file} live within ${budgetMs} ms: ` +
-            `platform=${process.platform} route=${route} pid=${pid} alive=${String(holder.alive())} ` +
-            `attempts=${attempts} lastProbe=${lastProbe.state} lastError=${lastProbe.error ?? 'none'} ` +
+            `platform=${process.platform} route=${route} pid=${pid} elapsedMs=${elapsedMs} ` +
+            `alive=${String(holder.alive())} exitCode=null attempts=${attempts} ` +
+            `lastProbe=${lastProbe.state} lastError=${lastProbe.error ?? 'none'} ` +
+            `stdout="${oneLine(holder.stdoutTail(), MESSAGE_STDERR_CHARS)}" ` +
             `stderr="${oneLine(holder.stderrTail(), MESSAGE_STDERR_CHARS)}" file=${file} ` +
             `profileDir=${profileDir} descriptor=${descriptorText}`,
           {
             ...diagnostics,
             pid,
+            elapsedMs,
             alive: holder.alive(),
+            exitCode: null,
             attempts,
             lastProbe: lastProbe.state,
             lastError: lastProbe.error,
+            stdoutTail: holder.stdoutTail(),
             stderrTail: holder.stderrTail(),
           },
         );

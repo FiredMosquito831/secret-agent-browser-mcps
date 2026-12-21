@@ -987,62 +987,67 @@ describe('npm package distribution E2E', () => {
     }
   });
   const values4: readonly string[] = ['default', 'careful'];
-  it.for(values4)('runs the revised humanize engine with preset %s', async (preset, context) => {
-    const command = await packFreePackage();
-    const fixture = await startNpmBrowserFixture();
-    const options = { ...command.env };
-    const propertyValue = 'cloak';
-    const propertyValue2 = 'true';
-    const currentPreset = preset;
-    const propertyValue3 = 'false';
-    const propertyValue4 = 'pw:browser';
-    const computedValue2 = command.env.PLAYWRIGHT_MCP_OUTPUT_DIR ?? '';
-    const dirnameResult3 = path.dirname(computedValue2);
-    const joinedPath2 = path.join(dirnameResult3, 'profile');
-    const env: Record<string, string> = {
-      ...options,
-      PLAYWRIGHT_MCP_BROWSER_ENGINE: propertyValue,
-      CLOAK_PLAYWRIGHT_MCP_HUMANIZE: propertyValue2,
-      CLOAK_PLAYWRIGHT_MCP_HUMAN_PRESET: currentPreset,
-      CLOAKBROWSER_AUTO_UPDATE: propertyValue3,
-      DEBUG: propertyValue4,
-      PLAYWRIGHT_MCP_USER_DATA_DIR: joinedPath2,
-    };
-    delete env.PLAYWRIGHT_MCP_CLI_PATH;
-    const stdioClientTransportOptions4 = {
-      command: command.command,
-      args: command.args,
-      env,
-      stderr: 'pipe',
-    } as const;
-    const transport = new StdioClientTransport(stdioClientTransportOptions4);
-    let stderr = '';
-    transport.stderr?.on('data', (chunk: Buffer | string) => {
-      stderr = (stderr + chunk.toString()).slice(-32768);
-    });
-    const clientOptions4 = { name: 'humanized npm e2e', version: '1' } as const;
-    const client = new Client(clientOptions4);
-    const call = async (name: string, args: Record<string, unknown>) => {
-      const callToolOptions4 = { name, arguments: args } as const;
-      const result = await client.callTool(callToolOptions4);
-      if (result.isError) {
-        const message3 = `${name}: ${JSON.stringify(result).replaceAll('\\n', '\n')}\n${stderr}`;
-        const sanitized = diagnostics.sanitizeDiagnostic(message3);
-        const safe = String(sanitized);
-        throw new Error(safe);
-      }
-      return JSON.stringify(result);
-    };
-    try {
-      await client.connect(transport);
-      const callOptions28 = { url: fixture.url } as const;
-      await call('browser_navigate', callOptions28);
-      // budget: 500 ms for the navigation to settle before the run_code snapshot reads the release marker
-      await setTimeout(500);
-      const callOptions29 = {} as const;
-      const callResult14 = await call('browser_snapshot', callOptions29);
-      expect(callResult14).toContain('Release marker');
-      const code = `async (page) => {
+  // budget: 360 s per preset (>2x the 110 s measured default and 2x the old 180 s ceiling where careful timed out on Windows CI)
+  const humanizePresetTimeoutMs = 360000;
+  it.for(values4)(
+    'runs the revised humanize engine with preset %s',
+    { timeout: humanizePresetTimeoutMs },
+    async (preset, context) => {
+      const command = await packFreePackage();
+      const fixture = await startNpmBrowserFixture();
+      const options = { ...command.env };
+      const propertyValue = 'cloak';
+      const propertyValue2 = 'true';
+      const currentPreset = preset;
+      const propertyValue3 = 'false';
+      const propertyValue4 = 'pw:browser';
+      const computedValue2 = command.env.PLAYWRIGHT_MCP_OUTPUT_DIR ?? '';
+      const dirnameResult3 = path.dirname(computedValue2);
+      const joinedPath2 = path.join(dirnameResult3, 'profile');
+      const env: Record<string, string> = {
+        ...options,
+        PLAYWRIGHT_MCP_BROWSER_ENGINE: propertyValue,
+        CLOAK_PLAYWRIGHT_MCP_HUMANIZE: propertyValue2,
+        CLOAK_PLAYWRIGHT_MCP_HUMAN_PRESET: currentPreset,
+        CLOAKBROWSER_AUTO_UPDATE: propertyValue3,
+        DEBUG: propertyValue4,
+        PLAYWRIGHT_MCP_USER_DATA_DIR: joinedPath2,
+      };
+      delete env.PLAYWRIGHT_MCP_CLI_PATH;
+      const stdioClientTransportOptions4 = {
+        command: command.command,
+        args: command.args,
+        env,
+        stderr: 'pipe',
+      } as const;
+      const transport = new StdioClientTransport(stdioClientTransportOptions4);
+      let stderr = '';
+      transport.stderr?.on('data', (chunk: Buffer | string) => {
+        stderr = (stderr + chunk.toString()).slice(-32768);
+      });
+      const clientOptions4 = { name: 'humanized npm e2e', version: '1' } as const;
+      const client = new Client(clientOptions4);
+      const call = async (name: string, args: Record<string, unknown>) => {
+        const callToolOptions4 = { name, arguments: args } as const;
+        const result = await client.callTool(callToolOptions4);
+        if (result.isError) {
+          const message3 = `${name}: ${JSON.stringify(result).replaceAll('\\n', '\n')}\n${stderr}`;
+          const sanitized = diagnostics.sanitizeDiagnostic(message3);
+          const safe = String(sanitized);
+          throw new Error(safe);
+        }
+        return JSON.stringify(result);
+      };
+      try {
+        await client.connect(transport);
+        const callOptions28 = { url: fixture.url } as const;
+        await call('browser_navigate', callOptions28);
+        // budget: 500 ms for the navigation to settle before the run_code snapshot reads the release marker
+        await setTimeout(500);
+        const callOptions29 = {} as const;
+        const callResult14 = await call('browser_snapshot', callOptions29);
+        expect(callResult14).toContain('Release marker');
+        const code = `async (page) => {
         page.setDefaultTimeout(5000);
         const filterOptions = { hasText: /^Action$/ };
         const clickOptions = { modifiers: ['Shift'] };
@@ -1072,76 +1077,76 @@ describe('npm package distribution E2E', () => {
           time: await page.locator('#time').inputValue(),
           datetime: await page.locator('#datetime').inputValue() };
       }`;
-      const callOptions30 = { code } as const;
-      const result = await call('browser_run_code_unsafe', callOptions30);
-      expect(result).toContain('Frame clicked');
-      expect(result).toContain('2026-10-09');
-      const nativeValues = evaluationValue(result);
-      const expectedNativeValues = {
-        date: '2026-10-09',
-        month: '2026-10',
-        week: '2026-W41',
-        time: '15:24',
-        datetime: '2026-10-09T15:24',
-      };
-      expect(nativeValues).toMatchObject(expectedNativeValues);
-      for (const [code, expected] of [
-        [
-          "async (page) => { const clickOptions = { timeout: 1000 }; return page.locator('.duplicate').click(clickOptions); }",
-          'strict mode violation',
-        ],
-        [
-          "async (page) => { const fillOptions = { timeout: 1000 }; return page.locator('#color').fill('#123456', fillOptions); }",
-          'color',
-        ],
-      ]) {
-        const callToolOptions5 = { name: 'browser_run_code_unsafe', arguments: { code } } as const;
-        const failure = await client.callTool(callToolOptions5);
-        expect(failure.isError).toBe(true);
-        const serializedValue = JSON.stringify(failure);
-        expect(serializedValue).toContain(expected);
-      }
-      for (const [property, hiddenValue, visibleValue, expectedError] of [
-        ['visibility', 'hidden', 'visible', 'element is not visible'],
-        ['display', 'none', 'block', 'TimeoutError: locator.click: Timeout 1000ms exceeded.'],
-      ]) {
-        const callToolOptions6 = {
-          name: 'browser_run_code_unsafe',
-          arguments: {
-            code: `async (page) => {
+        const callOptions30 = { code } as const;
+        const result = await call('browser_run_code_unsafe', callOptions30);
+        expect(result).toContain('Frame clicked');
+        expect(result).toContain('2026-10-09');
+        const nativeValues = evaluationValue(result);
+        const expectedNativeValues = {
+          date: '2026-10-09',
+          month: '2026-10',
+          week: '2026-W41',
+          time: '15:24',
+          datetime: '2026-10-09T15:24',
+        };
+        expect(nativeValues).toMatchObject(expectedNativeValues);
+        for (const [code, expected] of [
+          [
+            "async (page) => { const clickOptions = { timeout: 1000 }; return page.locator('.duplicate').click(clickOptions); }",
+            'strict mode violation',
+          ],
+          [
+            "async (page) => { const fillOptions = { timeout: 1000 }; return page.locator('#color').fill('#123456', fillOptions); }",
+            'color',
+          ],
+        ]) {
+          const callToolOptions5 = { name: 'browser_run_code_unsafe', arguments: { code } } as const;
+          const failure = await client.callTool(callToolOptions5);
+          expect(failure.isError).toBe(true);
+          const serializedValue = JSON.stringify(failure);
+          expect(serializedValue).toContain(expected);
+        }
+        for (const [property, hiddenValue, visibleValue, expectedError] of [
+          ['visibility', 'hidden', 'visible', 'element is not visible'],
+          ['display', 'none', 'block', 'TimeoutError: locator.click: Timeout 1000ms exceeded.'],
+        ]) {
+          const callToolOptions6 = {
+            name: 'browser_run_code_unsafe',
+            arguments: {
+              code: `async (page) => {
               await page.locator('iframe').evaluate((element) => { element.style.${property} = '${hiddenValue}'; });
               const clickOptions = { timeout: 1000 };
               await page.frameLocator('iframe').getByRole('button').click(clickOptions);
             }`,
-          },
-        } as const;
-        const hiddenFrame = await client.callTool(callToolOptions6);
-        expect(hiddenFrame.isError).toBe(true);
-        const serializedValue2 = JSON.stringify(hiddenFrame);
-        expect(serializedValue2).toContain(expectedError);
-        const callOptions31 = {
-          code: `async (page) => page.locator('iframe').evaluate((element) => { element.style.${property} = '${visibleValue}'; })`,
-        } as const;
-        await call('browser_run_code_unsafe', callOptions31);
-        const callOptions32 = {
-          code: `async (page) => {
+            },
+          } as const;
+          const hiddenFrame = await client.callTool(callToolOptions6);
+          expect(hiddenFrame.isError).toBe(true);
+          const serializedValue2 = JSON.stringify(hiddenFrame);
+          expect(serializedValue2).toContain(expectedError);
+          const callOptions31 = {
+            code: `async (page) => page.locator('iframe').evaluate((element) => { element.style.${property} = '${visibleValue}'; })`,
+          } as const;
+          await call('browser_run_code_unsafe', callOptions31);
+          const callOptions32 = {
+            code: `async (page) => {
             const clicks = await page.frameLocator('iframe').getByRole('button').getAttribute('data-clicks');
             if (clicks !== '1') throw new Error('A hidden iframe received a click');
             return 'Hidden iframe click count unchanged';
           }`,
-        } as const;
-        await call('browser_run_code_unsafe', callOptions32);
-      }
-      await assertHumanizeReleaseScenarios(client, call, fixture.url);
-      const callOptions33 = { action: 'new', url: `${fixture.url}/new` } as const;
-      await call('browser_tabs', callOptions33);
-      const callOptions34 = { target: '#action' } as const;
-      await call('browser_click', callOptions34);
-      const callOptions35 = {} as const;
-      const callResult15 = await call('browser_snapshot', callOptions35);
-      expect(callResult15).toContain('Clicked');
-      const callOptions36 = {
-        code: `async (page) => {
+          } as const;
+          await call('browser_run_code_unsafe', callOptions32);
+        }
+        await assertHumanizeReleaseScenarios(client, call, fixture.url);
+        const callOptions33 = { action: 'new', url: `${fixture.url}/new` } as const;
+        await call('browser_tabs', callOptions33);
+        const callOptions34 = { target: '#action' } as const;
+        await call('browser_click', callOptions34);
+        const callOptions35 = {} as const;
+        const callResult15 = await call('browser_snapshot', callOptions35);
+        expect(callResult15).toContain('Clicked');
+        const callOptions36 = {
+          code: `async (page) => {
           const session = await page.context().newCDPSession(page);
           try {
             const liveId = await page._stealth.evaluate("__cloakH.resolve('#action', true).id");
@@ -1177,30 +1182,31 @@ describe('npm package distribution E2E', () => {
           }
           return 'Detached DOM nodes collected';
         }`,
-      } as const;
-      await call('browser_run_code_unsafe', callOptions36);
-      const profile = env.PLAYWRIGHT_MCP_USER_DATA_DIR;
-      if (!profile) throw new Error('Missing temporary persistent profile');
-      const joinedPath3 = path.join(profile, '.cloakbrowser-seed');
-      const fileSyncResult2 = readFileSync(joinedPath3, 'utf8');
-      expect(fileSyncResult2).toMatch(/^[1-9][0-9]{4}\n$/u);
-    } catch (cause) {
-      await attachFailureScreenshot(context, client, computedValue2, fixture.url);
-      const evidence = { pid: transport.pid, stderr, error: String(cause) };
-      const sanitized = diagnostics.sanitizeDiagnostic(evidence);
-      const safe = String(sanitized);
-      await context.annotate(safe, 'cloak:process-diagnostics');
-      const safeCause = new Error(safe);
-      const errorOptions = { cause: safeCause };
-      throw new Error(safe, errorOptions);
-    } finally {
-      try {
-        await client.close();
+        } as const;
+        await call('browser_run_code_unsafe', callOptions36);
+        const profile = env.PLAYWRIGHT_MCP_USER_DATA_DIR;
+        if (!profile) throw new Error('Missing temporary persistent profile');
+        const joinedPath3 = path.join(profile, '.cloakbrowser-seed');
+        const fileSyncResult2 = readFileSync(joinedPath3, 'utf8');
+        expect(fileSyncResult2).toMatch(/^[1-9][0-9]{4}\n$/u);
+      } catch (cause) {
+        await attachFailureScreenshot(context, client, computedValue2, fixture.url);
+        const evidence = { pid: transport.pid, stderr, error: String(cause) };
+        const sanitized = diagnostics.sanitizeDiagnostic(evidence);
+        const safe = String(sanitized);
+        await context.annotate(safe, 'cloak:process-diagnostics');
+        const safeCause = new Error(safe);
+        const errorOptions = { cause: safeCause };
+        throw new Error(safe, errorOptions);
       } finally {
-        await fixture.close();
+        try {
+          await client.close();
+        } finally {
+          await fixture.close();
+        }
       }
-    }
-  });
+    },
+  );
   it('downloads safely from two processes into a cold cache without stdout status messages', async () => {
     const command = await packFreePackage();
     const computedValue3 = command.env.PLAYWRIGHT_MCP_OUTPUT_DIR ?? '';
