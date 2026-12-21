@@ -185,7 +185,7 @@ describe('marketplace integrity', () => {
 
     const engine = readMcp('camoufox').camoufox.env ?? {};
     expect(engine.STEALTH_ENGINE).toBe('camoufox');
-    expect(engine.CAMOUFOX_MCP_PACKAGE).toBe('camoufox-playwright-mcp==0.1.5');
+    expect(engine.CAMOUFOX_MCP_PACKAGE).toBe('camoufox-playwright-mcp==0.1.6');
     expect(engine.CAMOUFOX_BROWSER_BUILD).toBe('v156.0.1-beta.39');
     expect(Object.hasOwn(engine, 'STEALTH_ENGINES')).toBe(false);
   });

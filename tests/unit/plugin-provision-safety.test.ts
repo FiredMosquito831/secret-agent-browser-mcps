@@ -544,9 +544,9 @@ describe('I5 — reuse depends only on inputs that change the installed bytes', 
     // The launchers no longer read engines/*.json into the venv inputs. A manifest
     // hash re-added to `extra` fails this deep equality, which is exactly the
     // change that rebuilt every user's runtime in 2.20.0.
-    expect(camoufoxLauncher.venvRequest('camoufox-playwright-mcp==0.1.5', 'v156.0.1-beta.39')).toEqual({
+    expect(camoufoxLauncher.venvRequest('camoufox-playwright-mcp==0.1.6', 'v156.0.1-beta.39')).toEqual({
       name: 'camoufox',
-      packages: ['camoufox-playwright-mcp==0.1.5', 'fastmcp==3.4.7', 'mcp==1.29.0'],
+      packages: ['camoufox-playwright-mcp==0.1.6', 'fastmcp==3.4.7', 'mcp==1.29.0'],
       extra: { build: 'v156.0.1-beta.39' },
     });
     expect(nativeLauncher.venvRequest('mcp-camoufox==0.4.5')).toEqual({

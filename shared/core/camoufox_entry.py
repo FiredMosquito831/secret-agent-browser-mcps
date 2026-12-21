@@ -1028,6 +1028,153 @@ def _apply_windows_no_launcher_safely() -> None:
         _log(f'cannot apply {WINDOWS_NO_LAUNCHER_ARG}: {exc}')
 
 
+# Defaults applied ONLY when the user enabled session restore (browser.startup.page == 3)
+# in their profile prefs.js/user.js AND did not explicitly set the individual pref.
+# Overrides camoufox.cfg's eager-restore defaults while keeping every restored tab intact.
+SESSION_RESTORE_DEFAULT_PREFS = {
+    'browser.sessionstore.restore_on_demand': True,
+    'browser.sessionstore.restore_tabs_lazily': True,
+    'browser.sessionstore.restore_pinned_tabs_on_demand': True,
+    'browser.sessionstore.resume_from_crash': True,
+    'privacy.clearOnShutdown.openWindows': False,
+}
+
+
+def _read_profile_pref_subset(profile_dir: str, keys: set[str]) -> dict:
+    """Read only the specified Firefox prefs from prefs.js and user.js (never URLs/secrets)."""
+    import re
+
+    found: dict = {}
+    if not profile_dir or not os.path.isdir(profile_dir):
+        return found
+    pattern = re.compile(r'^\s*user_pref\(\s*"([^"]+)"\s*,\s*(true|false|-?\d+)\s*\)\s*;', re.MULTILINE)
+    for filename in ('prefs.js', 'user.js'):
+        path = os.path.join(profile_dir, filename)
+        if not os.path.isfile(path):
+            continue
+        try:
+            with open(path, 'r', encoding='utf-8', errors='replace') as handle:
+                text = handle.read()
+        except OSError:
+            continue
+        for match in pattern.finditer(text):
+            name, raw = match.group(1), match.group(2)
+            if name not in keys:
+                continue
+            if raw == 'true':
+                found[name] = True
+            elif raw == 'false':
+                found[name] = False
+            else:
+                try:
+                    found[name] = int(raw)
+                except ValueError:
+                    continue
+    return found
+
+
+def apply_session_restore_defaults(env=None, log=_log):
+    """Apply lazy session-restore defaults when the profile has browser.startup.page == 3."""
+    source = os.environ if env is None else env
+    raw_profile = source.get(USER_DATA_ENV)
+    profile_dir = raw_profile.strip() if isinstance(raw_profile, str) else ''
+    if profile_dir == '':
+        return {'applied': False, 'reason': 'no-profile'}
+    keys = {'browser.startup.page', *SESSION_RESTORE_DEFAULT_PREFS.keys()}
+    profile_prefs = _read_profile_pref_subset(profile_dir, keys)
+    theirs = user_config_path(source)
+    config = {}
+    if theirs is not None:
+        loaded, reason = usable_json_config(theirs)
+        if loaded is None:
+            log(f'the config file {theirs} {reason}; skipping session-restore defaults')
+            return {'applied': False, 'reason': 'config'}
+        config = loaded
+    browser = config.get('browser')
+    if not isinstance(browser, dict):
+        browser = {}
+        config['browser'] = browser
+    camoufox_opts = browser.get('camoufoxOptions')
+    if not isinstance(camoufox_opts, dict):
+        camoufox_opts = {}
+        browser['camoufoxOptions'] = camoufox_opts
+    user_prefs = camoufox_opts.get('firefox_user_prefs')
+    if user_prefs is None:
+        user_prefs = {}
+        camoufox_opts['firefox_user_prefs'] = user_prefs
+    if not isinstance(user_prefs, dict):
+        return {'applied': False, 'reason': 'config'}
+    startup_page = user_prefs.get('browser.startup.page', profile_prefs.get('browser.startup.page'))
+    if startup_page != 3:
+        return {'applied': False, 'reason': 'not-session-restore'}
+    added = []
+    for pref_name, default_value in SESSION_RESTORE_DEFAULT_PREFS.items():
+        if pref_name in profile_prefs or pref_name in user_prefs:
+            continue
+        user_prefs[pref_name] = default_value
+        added.append(pref_name)
+    if not added:
+        return {'applied': False, 'reason': 'already-set'}
+    target = launch_config_path(os.path.abspath(profile_dir), source)
+    try:
+        _write_config_file(target, config)
+    except OSError as exc:
+        log(f'cannot write the launch config {target}: {exc}; skipping session-restore defaults')
+        return {'applied': False, 'reason': 'config'}
+    source['CAMOUFOX_MCP_CONFIG'] = target
+    log(f'applied session-restore defaults ({", ".join(added)}) for browser.startup.page=3')
+    return {'applied': True, 'configFile': target, 'added': added}
+
+
+def _apply_session_restore_defaults_safely() -> None:
+    try:
+        apply_session_restore_defaults()
+    except Exception as exc:  # noqa: BLE001 - never stop the server over this default helper
+        _log(f'cannot apply session-restore defaults: {exc}')
+
+
+def _patch_wrapper_guards() -> None:
+    """Apply minimal, targeted guards for known bugs in camoufox-playwright-mcp 0.1.5/0.1.6."""
+    try:
+        import camoufox_playwright_mcp.backend.browser_backend as bb_mod
+        import camoufox_playwright_mcp.backend.tab as tab_mod
+    except Exception:  # noqa: BLE001 - optional wrapper guard
+        return
+
+    # 1. Prevent bare "### Error\n" when TimeoutError() / empty-message exception occurs.
+    orig_format = getattr(bb_mod, '_format_exception', None)
+    if callable(orig_format) and not getattr(orig_format, '_sabm_guarded', False):
+        def _guarded_format_exception(exc):
+            rendered = orig_format(exc)
+            if isinstance(rendered, str) and rendered.strip() != '':
+                return rendered
+            return f'{type(exc).__name__} (no detail)'
+        _guarded_format_exception._sabm_guarded = True
+        bb_mod._format_exception = _guarded_format_exception
+
+    # 2. Treat about:blank self-interruption on restored sessions as aborted (tab.py checks same URL).
+    orig_aborted = getattr(tab_mod, '_is_aborted_navigation_error', None)
+    if callable(orig_aborted) and not getattr(orig_aborted, '_sabm_guarded', False):
+        def _guarded_aborted(error):
+            if orig_aborted(error):
+                return True
+            return 'interrupted by another navigation to "about:blank"' in str(error)
+        _guarded_aborted._sabm_guarded = True
+        tab_mod._is_aborted_navigation_error = _guarded_aborted
+
+    # 3. Tab._title_or_empty() uses asyncio.timeout(5) but only catches Playwright Error.
+    tab_cls = getattr(tab_mod, 'Tab', None)
+    orig_title = getattr(tab_cls, '_title_or_empty', None) if tab_cls is not None else None
+    if callable(orig_title) and not getattr(orig_title, '_sabm_guarded', False):
+        async def _guarded_title_or_empty(self):
+            try:
+                return await orig_title(self)
+            except TimeoutError:
+                return ''
+        _guarded_title_or_empty._sabm_guarded = True
+        tab_cls._title_or_empty = _guarded_title_or_empty
+
+
 def main() -> None:
     if sys.platform == 'win32':
         _install_windows_signal_receiver()
@@ -1047,7 +1194,9 @@ def main() -> None:
         _start_parent_watchdog_safely()
     _apply_identity_safely()
     _apply_password_manager_safely()
+    _apply_session_restore_defaults_safely()
     _apply_windows_no_launcher_safely()
+    _patch_wrapper_guards()
     from camoufox_playwright_mcp.cli import main as wrapper_main
 
     wrapper_main()

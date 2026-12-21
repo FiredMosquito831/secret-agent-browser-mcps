@@ -168,9 +168,9 @@ afterEach(async () => {
   }
   for (const root of tempRoots.splice(0)) {
     // Two tests in this file start the real Camoufox launcher, which runs `uv python install`
-    // into the temp root; the broker's shutdown kills that process, and Windows can still hold
-    // uv's staging directory for a moment. rmSync retries EBUSY/EPERM on Windows (maxRetries).
-    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    // into the temp root; the broker's shutdown kills that process, and Windows runners can hold
+    // uv's staging directory for several seconds. Retry up to ~7.5 s (30 x 250 ms) on EBUSY/EPERM.
+    rmSync(root, { recursive: true, force: true, maxRetries: 30, retryDelay: 250 });
   }
 });
 
@@ -448,7 +448,7 @@ describe('session as a profile_isolation value', () => {
       expect(setting.description).toContain('seat limit');
       expect(setting.description).toContain('not applicable');
       expect(setting.description.toLowerCase()).not.toContain('in memory');
-      expect(manifest.version).toBe('2.30.3');
+      expect(manifest.version).toBe('2.30.4');
     }
     expect(profile.PROFILE_ISOLATION_VALUES).toEqual([
       'shared',

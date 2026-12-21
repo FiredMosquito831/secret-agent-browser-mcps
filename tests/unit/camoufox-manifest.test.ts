@@ -142,7 +142,7 @@ describe('camoufox engine manifest', () => {
     const requirements = (manifest.requirements ?? []).join(' ');
     expect(requirements).toContain('uv (pinned 0.13.5)');
     expect(requirements).toContain('Plugin-managed CPython 3.13.17');
-    expect(requirements).toContain('camoufox-playwright-mcp==0.1.5');
+    expect(requirements).toContain('camoufox-playwright-mcp==0.1.6');
     expect(requirements).toContain('v156.0.1-beta.39');
     expect(requirements).toContain('SHA-256');
     expect(requirements).toContain('UV_PYTHON or PYTHON override');
@@ -154,7 +154,7 @@ describe('camoufox engine manifest', () => {
 
   it('pins the wrapper package and the browser build in .mcp.json', () => {
     const env = mcpConfig.cloakbrowser.env;
-    expect(env.CAMOUFOX_MCP_PACKAGE).toMatch(/^camoufox-playwright-mcp==0\.1\.5$/);
+    expect(env.CAMOUFOX_MCP_PACKAGE).toMatch(/^camoufox-playwright-mcp==0\.1\.6$/);
     expect(env.CAMOUFOX_BROWSER_BUILD).toMatch(/^v\d+\.\d+\.\d+-beta\.\d+$/);
     expect(manifest.requirements?.join(' ')).toContain(env.CAMOUFOX_MCP_PACKAGE);
     expect(manifest.requirements?.join(' ')).toContain(env.CAMOUFOX_BROWSER_BUILD);
@@ -168,7 +168,7 @@ describe('camoufox engine manifest', () => {
 // wrapper's own uv.lock resolves. This test is the pin's regression guard: it
 // fails if the pins disappear or drift to another major.
 describe('camoufox provisioned Python stack', () => {
-  const wrapperSpec = 'camoufox-playwright-mcp==0.1.5';
+  const wrapperSpec = 'camoufox-playwright-mcp==0.1.6';
 
   it('installs the wrapper with the fastmcp and mcp pins from the wrapper lock', () => {
     expect(camoufoxLauncher.venvPackages(wrapperSpec)).toEqual([

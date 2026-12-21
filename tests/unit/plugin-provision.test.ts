@@ -1105,8 +1105,8 @@ function statExists(candidate: string): boolean {
 describe('helpers', () => {
   it('normalizes distribution names for marker checks', () => {
     expect(provision.distInfoName('mcp-camoufox==0.4.5')).toBe('mcp_camoufox-0.4.5.dist-info');
-    expect(provision.distInfoName('camoufox-playwright-mcp==0.1.5')).toBe(
-      'camoufox_playwright_mcp-0.1.5.dist-info',
+    expect(provision.distInfoName('camoufox-playwright-mcp==0.1.6')).toBe(
+      'camoufox_playwright_mcp-0.1.6.dist-info',
     );
     expect(provision.distInfoName('fastmcp==3.4.7')).toBe('fastmcp-3.4.7.dist-info');
     expect(provision.distInfoName('mcp==1.29.0')).toBe('mcp-1.29.0.dist-info');

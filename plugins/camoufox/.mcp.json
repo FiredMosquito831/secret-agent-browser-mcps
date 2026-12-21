@@ -4,7 +4,7 @@
     "args": ["${CLAUDE_PLUGIN_ROOT}/broker.mjs"],
     "env": {
       "STEALTH_ENGINE": "camoufox",
-      "CAMOUFOX_MCP_PACKAGE": "camoufox-playwright-mcp==0.1.5",
+      "CAMOUFOX_MCP_PACKAGE": "camoufox-playwright-mcp==0.1.6",
       "CAMOUFOX_BROWSER_BUILD": "v156.0.1-beta.39",
       "CLOAK_TOOL_GROUP_VISION": "${user_config.tools_vision}",
       "CLOAK_TOOL_GROUP_PDF": "${user_config.tools_pdf}",

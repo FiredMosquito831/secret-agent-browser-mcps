@@ -16,7 +16,7 @@
       "STEALTH_PASSWORD_MANAGER": "${user_config.password_manager}",
       "STEALTH_EXTENSION_PATHS": "${user_config.extension_paths}",
       "CLOAK_PLAYWRIGHT_MCP_PACKAGE": "cloakbrowser-mcp@1.15.1",
-      "CAMOUFOX_MCP_PACKAGE": "camoufox-playwright-mcp==0.1.5",
+      "CAMOUFOX_MCP_PACKAGE": "camoufox-playwright-mcp==0.1.6",
       "CAMOUFOX_BROWSER_BUILD": "v156.0.1-beta.39",
       "CAMOUFOX_NATIVE_PACKAGE": "mcp-camoufox==0.4.5",
       "CAMOUFOX_NATIVE_BROWSER_BUILD": "156.0.1-beta.39",

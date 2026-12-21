@@ -29,7 +29,7 @@ import {
 } from './lib/reap.mjs';
 
 const PLUGIN_ROOT = path.dirname(fileURLToPath(import.meta.url));
-const PACKAGE_PIN = 'camoufox-playwright-mcp==0.1.5';
+const PACKAGE_PIN = 'camoufox-playwright-mcp==0.1.6';
 const BUILD_PIN = 'v156.0.1-beta.39';
 // The Python MCP stack beside the wrapper, exactly as the wrapper's own uv.lock
 // resolves it (fastmcp 3.4.7 -> fastmcp-slim[client,server] -> mcp 1.29.0).
