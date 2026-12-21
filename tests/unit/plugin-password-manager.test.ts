@@ -467,7 +467,7 @@ describe('password_manager in the shipped manifests', () => {
         version: string;
         userConfig: Record<string, { type?: string; default?: unknown; description?: string }>;
       };
-      expect(plugin.version).toBe('2.31.2');
+      expect(plugin.version).toBe('2.31.3');
       const setting = plugin.userConfig.password_manager;
       expect(setting, `${name} declares password_manager`).toBeDefined();
       expect(setting.type).toBe('boolean');
@@ -522,10 +522,10 @@ describe('password_manager in the shipped manifests', () => {
     expect(Object.values(env).filter((value) => value === '${user_config.password_manager}')).toHaveLength(1);
   });
 
-  it('keeps the settings counts at 36 and 23', () => {
+  it('keeps the settings counts at 36 and 24', () => {
     for (const [name, count] of [
       ['cloakbrowser', 36],
-      ['camoufox', 23],
+      ['camoufox', 24],
     ] as const) {
       const plugin = JSON.parse(
         readFileSync(path.join(repoRoot, 'plugins', name, '.claude-plugin', 'plugin.json'), 'utf8'),
@@ -550,7 +550,7 @@ describe('password_manager in the shipped manifests', () => {
       expect(readme).toContain('search.json.mozlz4');
     }
     expect(readFileSync(path.join(universalDir, 'README.md'), 'utf8')).toContain('native-unavailable');
-    expect(readFileSync(path.join(camoufoxDir, 'README.md'), 'utf8')).toContain('**2.31.2**');
+    expect(readFileSync(path.join(camoufoxDir, 'README.md'), 'utf8')).toContain('**2.31.3**');
   });
 });
 
@@ -3492,19 +3492,62 @@ describe('the broker report', () => {
 });
 
 describe('2.30.0 hardening regressions', () => {
-  it('includes sessionstore.jsonlz4, IndexedDB, and QuotaManager metadata in identityCopy.keep', () => {
+  it('includes sessionstore.jsonlz4, storage/default IndexedDB, and QuotaManager metadata in identityCopy.keep', () => {
     const manifest = JSON.parse(
       readFileSync(path.join(universalDir, 'engines', 'camoufox.json'), 'utf8'),
     ) as { identityCopy: { keep: string[] } };
     expect(manifest.identityCopy.keep).toContain('sessionstore.jsonlz4');
-    expect(manifest.identityCopy.keep).toContain('storage/*/*/idb/**');
-    expect(manifest.identityCopy.keep).toContain('storage/*/*/.metadata*');
+    expect(manifest.identityCopy.keep).toContain('storage/default/*/idb/**');
+    expect(manifest.identityCopy.keep).toContain('storage/default/*/.metadata*');
+    expect(manifest.identityCopy.keep).not.toContain('storage/*/*/idb/**');
+    expect(manifest.identityCopy.keep).not.toContain('storage/*/*/.metadata*');
+    expect(manifest.identityCopy.keep).toContain('storage/*/*/ls/**');
     for (const id of ['cloak', 'playwright']) {
       const chromium = JSON.parse(readFileSync(path.join(universalDir, 'engines', `${id}.json`), 'utf8')) as {
         identityCopy: { keep: string[] };
       };
       expect(chromium.identityCopy.keep).toContain('Default/IndexedDB/**');
     }
+  });
+
+  it('persists verifiedAt into overlay.json when reusing an earlier verified shared record (2.31.3)', async () => {
+    const fixture = buildFixture();
+    const first = await runApply(fixture);
+    expect(first.result.status).toBe('applied');
+    expect(first.probeCalls).toBe(1);
+
+    const recordPath = path.join(fixture.pluginData, 'config', 'camoufox', 'password-manager.json');
+    const savedRecord = JSON.parse(readFileSync(recordPath, 'utf8')) as Record<string, unknown>;
+    const expectedVerifiedAt = savedRecord.verifiedAt as string;
+    expect(typeof expectedVerifiedAt).toBe('string');
+
+    // Simulate an overlay marker stuck at verifiedAt: null while password-manager.json
+    // still holds the matching verified record.
+    const markerPath = path.join(fixture.target, overlays.OVERLAY_MARKER_FILENAME);
+    const marker = JSON.parse(readFileSync(markerPath, 'utf8')) as OverlayMarker;
+    writeFileSync(markerPath, JSON.stringify({ ...marker, verifiedAt: null }, null, 2));
+
+    const second = await runApply(fixture);
+    expect(second.result.status).toBe('applied');
+    expect(second.probeCalls).toBe(0);
+
+    const repairedMarker = JSON.parse(readFileSync(markerPath, 'utf8')) as OverlayMarker;
+    expect(repairedMarker.verifiedAt).toBe(expectedVerifiedAt);
+
+    // Poison the shared status record with a transient/blocked result; the repaired
+    // overlay marker must now let the next start reuse without re-probing.
+    writeFileSync(
+      recordPath,
+      JSON.stringify({
+        ...savedRecord,
+        status: 'blocked-by-overlay',
+        failure: 'transient',
+        verified: false,
+      }),
+    );
+    const third = await runApply(fixture);
+    expect(third.result.status).toBe('applied');
+    expect(third.probeCalls).toBe(0);
   });
 
   it('patch-omni guards loadSubScript calls and patches TargetRegistry.js once (idempotent)', () => {

@@ -45,12 +45,12 @@
       "favicons.sqlite-wal",
       "formhistory.sqlite",
       "storage/*/*/ls/**",
-      "storage/*/*/idb/**",
-      "storage/*/*/.metadata*",
+      "storage/default/*/idb/**",
+      "storage/default/*/.metadata*",
       "sessionstore.jsonlz4",
       "sessionstore-backups/**"
     ],
-    "notes": "Identity tier for Firefox: the pinned device identity, the NSS key store (it decrypts the saved logins, so it is copied before them), certificates, saved logins, cookies, permissions, the locale/timezone persona, history and autofill, installed add-ons (extensions.json, extension-preferences.json and the extensions directory travel together), localStorage tokens, IndexedDB (including its blob store and .metadata* QuotaManager descriptors, preserving extension configs and site sessions/settings), and the saved tab session. Left out: caches, thumbnails, locks and temporary files. Measured on this machine: IndexedDB adds ~286.5 MB across 286 origins (and .metadata* adds ~162 KB). A copy on a busy base can be seconds stale."
+    "notes": "Identity tier for Firefox: the pinned device identity, the NSS key store (it decrypts the saved logins, so it is copied before them), certificates, saved logins, cookies, permissions, the locale/timezone persona, history and autofill, installed add-ons (extensions.json, extension-preferences.json and the extensions directory travel together), localStorage tokens, IndexedDB under storage/default/ (including its blob store and .metadata* QuotaManager descriptors, preserving extension configs and site sessions/settings), and the saved tab session. Left out: caches, thumbnails, locks, temporary files, and storage/permanent/ (~387.7 MB internal Firefox chrome + fx-devtools storage). Measured on this machine: storage/default/*/idb/** preserves all 277 website + 12 extension IDBs (~286.7 MB) and skips storage/permanent/ (~387.7 MB); full copy still copies everything. A copy on a busy base can be seconds stale."
   },
   "requirements": [
     "uv (pinned 0.13.5): an explicit UV/UV_BIN or a working uv on PATH is used, otherwise the pinned release is downloaded into the plugin data directory and SHA-256 verified",
@@ -68,20 +68,19 @@
     "browser_run_code_unsafe": "partial"
   },
   "toolSupportNotes": {
-    "browser_annotate": "Not implemented by camoufox-playwright-mcp 0.1.5; it omits the upstream Node dashboard daemon.",
-    "browser_emulate_media": "Not implemented by camoufox-playwright-mcp 0.1.5; absent from its tool registry.",
-    "browser_start_recording": "Not implemented by camoufox-playwright-mcp 0.1.5; absent from its tool registry.",
-    "browser_stop_recording": "Not implemented by camoufox-playwright-mcp 0.1.5; absent from its tool registry.",
+    "browser_annotate": "Not implemented by camoufox-playwright-mcp 0.1.6; it omits the upstream Node dashboard daemon.",
+    "browser_emulate_media": "Not implemented by camoufox-playwright-mcp 0.1.6; absent from its tool registry.",
+    "browser_start_recording": "Not implemented by camoufox-playwright-mcp 0.1.6; absent from its tool registry.",
+    "browser_stop_recording": "Not implemented by camoufox-playwright-mcp 0.1.6; absent from its tool registry.",
     "browser_pdf_save": "Listed by the backend but unusable on Firefox: PDF output is only supported by headless Chromium.",
     "browser_run_code_unsafe": "Executes asynchronous Python Playwright code, not JavaScript; a prompt written for the JS tool will fail."
   },
   "ignoredSettings": [
-    "humanize",
     "human_preset",
     "release_channel",
     "geoip_proxy_match",
     "licence_key",
     "engine_version"
   ],
-  "notes": "Stealth Firefox via camoufox-playwright-mcp 0.1.5. 68 of the 72 canonical browser tools; portable by default. Needs no system Python or uv: the launcher provisions a pinned uv, a managed Python and a venv under the plugin data directory on first start. No CDP. The venv pins the Python MCP stack (fastmcp==3.4.7, mcp==1.29.0) to the wrapper's uv.lock; without that pin fastmcp 4.x answers in the 2026-07-28 protocol era, whose per-request session id makes the wrapper start a new browser on every tool call. Revisit the pin when upstream bounds fastmcp itself or keys its browser backend by a stable id. Before starting, the broker checks Firefox's own parent.lock in the profile and refuses a profile a live browser already holds, instead of hanging or failing the first launch; a leftover lock from an exited browser is reported as stale and does not block. The wrapper's own server heartbeat is off by default: it pings every 3 s and closes the browser when an answer is more than 5 s late, and one late client answer was enough to end a session, so the ping_timeout_ms setting defaults to 0 and a positive value re-enables the heartbeat with that deadline (an explicit PLAYWRIGHT_MCP_PING_TIMEOUT_MS overrides it); browser_capabilities and browser_engine_status report pingTimeoutMs, pingTimeoutSource and heartbeatEnabled."
+  "notes": "Stealth Firefox via camoufox-playwright-mcp 0.1.6. 68 of the 72 canonical browser tools; portable by default. Needs no system Python or uv: the launcher provisions a pinned uv, a managed Python and a venv under the plugin data directory on first start. No CDP. humanize is supported as a boolean (default true; human_preset stays ignored because Camoufox has no named presets). The venv pins the Python MCP stack (fastmcp==3.4.7, mcp==1.29.0) to the wrapper's uv.lock; without that pin fastmcp 4.x answers in the 2026-07-28 protocol era, whose per-request session id makes the wrapper start a new browser on every tool call. Revisit the pin when upstream bounds fastmcp itself or keys its browser backend by a stable id. Before starting, the broker checks Firefox's own parent.lock in the profile and refuses a profile a live browser already holds, instead of hanging or failing the first launch; a leftover lock from an exited browser is reported as stale and does not block. The wrapper's own server heartbeat is off by default: it pings every 3 s and closes the browser when an answer is more than 5 s late, and one late client answer was enough to end a session, so the ping_timeout_ms setting defaults to 0 and a positive value re-enables the heartbeat with that deadline (an explicit PLAYWRIGHT_MCP_PING_TIMEOUT_MS overrides it); browser_capabilities and browser_engine_status report pingTimeoutMs, pingTimeoutSource and heartbeatEnabled."
 }

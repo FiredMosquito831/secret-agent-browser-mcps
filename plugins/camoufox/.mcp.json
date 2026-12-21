@@ -24,6 +24,7 @@
       "STEALTH_PING_TIMEOUT_MS": "${user_config.ping_timeout_ms}",
       "STEALTH_PASSWORD_MANAGER": "${user_config.password_manager}",
       "PLAYWRIGHT_MCP_HEADLESS": "${user_config.headless}",
+      "CLOAK_PLAYWRIGHT_MCP_HUMANIZE": "${user_config.humanize}",
       "PLAYWRIGHT_MCP_USER_DATA_DIR": "${user_config.profile_dir}",
       "PLAYWRIGHT_MCP_PROXY_SERVER": "${user_config.proxy_server}",
       "PLAYWRIGHT_MCP_PROXY_BYPASS": "${user_config.proxy_bypass}",

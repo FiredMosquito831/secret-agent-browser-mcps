@@ -93,6 +93,28 @@ PASSWORD_PREFS = {
     'privacy.clearOnShutdown_v2.formdata': False,
 }
 WINDOWS_NO_LAUNCHER_ARG = '-no-launcher'
+HUMANIZE_ENV = 'CLOAK_PLAYWRIGHT_MCP_HUMANIZE'
+HUMANIZE_LOG_PREFIX = 'camoufox humanize:'
+STEALTH_HAZARDS_PREFIX = '[camoufox-stealth-hazards] '
+STEALTH_HAZARDS_VERSION = 1
+STEALTH_HAZARDS_LOG_PREFIX = 'camoufox stealth:'
+_TRUE_VALUES = ('true', '1', 'yes', 'on')
+_FALSE_VALUES = ('false', '0', 'no', 'off')
+_MAX_MANIFEST_BYTES = 2 * 1024 * 1024
+LEGACY_USER_JS_KEYS = frozenset({
+    'network.http.max-connections',
+    'network.http.max-connections-per-server',
+    'network.http.max-persistent-connections-per-proxy',
+    'network.http.max-persistent-connections-per-server',
+    'network.http.pipelining.maxrequests',
+    'network.http.pipelining',
+    'plugin.expose_full_path',
+    'browser.turbo.enabled',
+})
+CAMOUCAT_PREFS_KEYS = frozenset({
+    'gfx.blacklist.webgpu',
+    'privacy.baselineFingerprintingProtection.overrides',
+})
 NEW_WINDOW_SENTINEL_NAME = '.juggler-open-new-window'
 BROWSER_TABS_DESCRIPTION = (
     "List, create, close, or select a browser tab. For action='new', "
@@ -1051,15 +1073,27 @@ SESSION_RESTORE_DEFAULT_PREFS = {
 }
 
 
-def _read_profile_pref_subset(profile_dir: str, keys: set[str]) -> dict:
-    """Read only the specified Firefox prefs from prefs.js and user.js (never URLs/secrets)."""
+def _read_profile_pref_subset(
+    profile_dir: str,
+    keys: set[str],
+    filenames: tuple[str, ...] = ('prefs.js', 'user.js'),
+    match_any_value: bool = False,
+) -> dict:
+    """Read only the specified Firefox prefs from profile JS files (never URLs/secrets).
+
+    When ``match_any_value`` is True, records only key presence (``True``)
+    without capturing or returning the pref value.
+    """
     import re
 
     found: dict = {}
     if not profile_dir or not os.path.isdir(profile_dir):
         return found
-    pattern = re.compile(r'^\s*user_pref\(\s*"([^"]+)"\s*,\s*(true|false|-?\d+)\s*\)\s*;', re.MULTILINE)
-    for filename in ('prefs.js', 'user.js'):
+    if match_any_value:
+        pattern = re.compile(r'^\s*user_pref\(\s*"([^"]+)"\s*,', re.MULTILINE)
+    else:
+        pattern = re.compile(r'^\s*user_pref\(\s*"([^"]+)"\s*,\s*(true|false|-?\d+)\s*\)\s*;', re.MULTILINE)
+    for filename in filenames:
         path = os.path.join(profile_dir, filename)
         if not os.path.isfile(path):
             continue
@@ -1069,9 +1103,13 @@ def _read_profile_pref_subset(profile_dir: str, keys: set[str]) -> dict:
         except OSError:
             continue
         for match in pattern.finditer(text):
-            name, raw = match.group(1), match.group(2)
+            name = match.group(1)
             if name not in keys:
                 continue
+            if match_any_value:
+                found[name] = True
+                continue
+            raw = match.group(2)
             if raw == 'true':
                 found[name] = True
             elif raw == 'false':
@@ -1135,6 +1173,294 @@ def apply_session_restore_defaults(env=None, log=_log):
     source['CAMOUFOX_MCP_CONFIG'] = target
     log(f'applied session-restore defaults ({", ".join(added)}) for browser.startup.page=3')
     return {'applied': True, 'configFile': target, 'added': added}
+
+
+def _humanize_log(message: str) -> None:
+    print(f'{HUMANIZE_LOG_PREFIX} {message}', file=sys.stderr, flush=True)
+
+
+def _stealth_log(message: str) -> None:
+    print(f'{STEALTH_HAZARDS_LOG_PREFIX} {message}', file=sys.stderr, flush=True)
+
+
+def _read_addon_manifest(addon_path: str):
+    """Read manifest.json from an XPI zip or addon directory (read-only). Never raises."""
+    import zipfile
+
+    if not isinstance(addon_path, str) or addon_path == '':
+        return None
+    try:
+        if os.path.isdir(addon_path):
+            manifest_path = os.path.join(addon_path, 'manifest.json')
+            if not os.path.isfile(manifest_path):
+                return None
+            if os.path.getsize(manifest_path) > _MAX_MANIFEST_BYTES:
+                return None
+            with open(manifest_path, 'r', encoding='utf-8', errors='replace') as handle:
+                data = json.load(handle)
+            return data if isinstance(data, dict) else None
+        if os.path.isfile(addon_path):
+            with zipfile.ZipFile(addon_path, 'r') as archive:
+                info = archive.getinfo('manifest.json')
+                if info.file_size > _MAX_MANIFEST_BYTES:
+                    return None
+                raw = archive.read(info)
+            data = json.loads(raw.decode('utf-8', errors='replace'))
+            return data if isinstance(data, dict) else None
+    except (OSError, KeyError, ValueError, zipfile.BadZipFile, zipfile.LargeZipFile):
+        return None
+    return None
+
+
+def _running_firefox_major(executable_path: str | None) -> int | None:
+    """Resolve the running browser Firefox major version from application.ini or dir name."""
+    import re
+
+    if not isinstance(executable_path, str) or executable_path.strip() == '':
+        return None
+    exe_dir = os.path.dirname(os.path.abspath(executable_path.strip()))
+    app_ini = os.path.join(exe_dir, 'application.ini')
+    if os.path.isfile(app_ini):
+        try:
+            with open(app_ini, 'r', encoding='utf-8', errors='replace') as handle:
+                for line in handle:
+                    match = re.match(r'^Version=(\d+)\.', line.strip())
+                    if match:
+                        return int(match.group(1))
+        except (OSError, ValueError):
+            pass
+    dir_match = re.search(r'(?:^|[^0-9])(\d{2,3})\.\d+(?:\.\d+)?', os.path.basename(exe_dir))
+    if dir_match:
+        try:
+            return int(dir_match.group(1))
+        except ValueError:
+            return None
+    return None
+
+
+def inspect_profile_stealth_hazards(profile_dir: str, executable_path: str | None = None) -> dict:
+    """Inspect a Firefox profile strictly read-only for known stealth hazards.
+
+    Reads metadata only (extensions.json, addon manifest.json, allowlisted
+    user.js/prefs.js key names, non-secret identity UA/DNT fields). Never reads
+    cookies, tokens, logins, passwords, or URLs, and never raises.
+    """
+    import re
+
+    result: dict = {
+        'version': STEALTH_HAZARDS_VERSION,
+        'extensions': [],
+        'userJsPrefs': [],
+        'camoucatPrefs': [],
+        'identityNotes': [],
+    }
+    if not isinstance(profile_dir, str) or profile_dir.strip() == '' or not os.path.isdir(profile_dir):
+        return result
+
+    # (a) Active non-builtin extensions with MAIN-world scripts, scripting, or webRequestBlocking.
+    extensions_file = os.path.join(profile_dir, 'extensions.json')
+    if os.path.isfile(extensions_file):
+        try:
+            with open(extensions_file, 'r', encoding='utf-8', errors='replace') as handle:
+                ext_data = json.load(handle)
+        except (OSError, ValueError):
+            ext_data = None
+        addons = ext_data.get('addons') if isinstance(ext_data, dict) else None
+        if isinstance(addons, list):
+            for addon in addons:
+                if not isinstance(addon, dict) or addon.get('active') is not True:
+                    continue
+                location = addon.get('location')
+                if isinstance(location, str) and (
+                    location.startswith('app-builtin')
+                    or location.startswith('app-system')
+                    or location in ('app-global', 'app-profile-builtin')
+                ):
+                    continue
+                addon_type = addon.get('type')
+                if addon_type in ('theme', 'locale', 'dictionary'):
+                    continue
+                addon_id = addon.get('id')
+                if not isinstance(addon_id, str) or addon_id.strip() == '':
+                    continue
+                candidate_paths = []
+                raw_path = addon.get('path')
+                if isinstance(raw_path, str) and raw_path.strip() != '':
+                    candidate_paths.append(raw_path.strip())
+                candidate_paths.append(os.path.join(profile_dir, 'extensions', f'{addon_id}.xpi'))
+                candidate_paths.append(os.path.join(profile_dir, 'extensions', addon_id))
+                manifest = None
+                for candidate in candidate_paths:
+                    manifest = _read_addon_manifest(candidate)
+                    if manifest is not None:
+                        break
+                if manifest is None:
+                    continue
+                reasons: set[str] = set()
+                content_scripts = manifest.get('content_scripts')
+                if isinstance(content_scripts, list):
+                    for script in content_scripts:
+                        if isinstance(script, dict) and script.get('world') == 'MAIN':
+                            reasons.add('content_script_main_world')
+                            break
+                permissions = manifest.get('permissions')
+                if isinstance(permissions, list):
+                    if 'scripting' in permissions:
+                        reasons.add('permission_scripting')
+                    if 'webRequestBlocking' in permissions:
+                        reasons.add('permission_webRequestBlocking')
+                if not reasons:
+                    continue
+                default_locale = addon.get('defaultLocale')
+                name = default_locale.get('name') if isinstance(default_locale, dict) else None
+                if not isinstance(name, str) or name.strip() == '':
+                    manifest_name = manifest.get('name')
+                    if isinstance(manifest_name, str) and manifest_name.strip() != '' and not manifest_name.startswith('__MSG_'):
+                        name = manifest_name.strip()
+                    else:
+                        name = addon_id
+                version = addon.get('version')
+                if not isinstance(version, str) or version.strip() == '':
+                    manifest_ver = manifest.get('version')
+                    version = manifest_ver.strip() if isinstance(manifest_ver, str) and manifest_ver.strip() != '' else None
+                result['extensions'].append({
+                    'id': addon_id,
+                    'name': name.strip(),
+                    'version': version,
+                    'reasons': sorted(reasons),
+                })
+
+    # (b) Legacy/non-stock user.js prefs (key names only, never values).
+    user_js_found = _read_profile_pref_subset(
+        profile_dir,
+        set(LEGACY_USER_JS_KEYS),
+        filenames=('user.js',),
+        match_any_value=True,
+    )
+    result['userJsPrefs'] = sorted(user_js_found.keys())
+
+    # (c) Stale camoucat prefs.js residue (allowlist key names only).
+    camoucat_found = _read_profile_pref_subset(
+        profile_dir,
+        set(CAMOUCAT_PREFS_KEYS),
+        filenames=('prefs.js',),
+        match_any_value=True,
+    )
+    result['camoucatPrefs'] = sorted(camoucat_found.keys())
+
+    # (d) Stored-vs-effective .camoufox-identity.json drift notes.
+    try:
+        id_state, id_data = read_identity(identity_path(profile_dir))
+    except Exception:  # noqa: BLE001 - diagnostics must never raise
+        id_state, id_data = 'missing', None
+    if id_state == 'present' and isinstance(id_data, dict):
+        fingerprint = id_data.get('fingerprint')
+        navigator = fingerprint.get('navigator') if isinstance(fingerprint, dict) else None
+        if isinstance(navigator, dict):
+            if navigator.get('doNotTrack') == '1':
+                result['identityNotes'].append(
+                    "Stored .camoufox-identity.json has navigator.doNotTrack='1' "
+                    '(Camoufox 0.5.8 strips generated DNT/GPC and keeps both off).'
+                )
+            user_agent = navigator.get('userAgent')
+            if isinstance(user_agent, str):
+                ua_match = re.search(r'Firefox/(\d+)', user_agent)
+                exe = executable_path if executable_path is not None else os.environ.get('CAMOUFOX_EXECUTABLE_PATH')
+                running_major = _running_firefox_major(exe)
+                if ua_match and running_major is not None:
+                    stored_major = int(ua_match.group(1))
+                    if stored_major != running_major:
+                        result['identityNotes'].append(
+                            f'Stored .camoufox-identity.json userAgent is Firefox/{stored_major} '
+                            f'while running build is Firefox/{running_major} '
+                            '(Camoufox rewrites UA version at launch).'
+                        )
+    return result
+
+
+def _emit_stealth_hazards_safely(env=None, log=_stealth_log) -> None:
+    try:
+        source = os.environ if env is None else env
+        profile_dir = _active_profile_dir(source)
+        if profile_dir is None:
+            return
+        hazards = inspect_profile_stealth_hazards(profile_dir, source.get('CAMOUFOX_EXECUTABLE_PATH'))
+        for ext in hazards['extensions']:
+            ver = f" v{ext['version']}" if ext.get('version') else ''
+            log(f"active extension {ext['name']}{ver} ({ext['id']}) declares {', '.join(ext['reasons'])}")
+        if hazards['userJsPrefs']:
+            log(f"legacy user.js overrides present: {', '.join(hazards['userJsPrefs'])}")
+        if hazards['camoucatPrefs']:
+            log(f"stale camoucat prefs.js residue present: {', '.join(hazards['camoucatPrefs'])}")
+        for note in hazards['identityNotes']:
+            log(note)
+        print(
+            f"{STEALTH_HAZARDS_PREFIX}{json.dumps(hazards, separators=(',', ':'), ensure_ascii=False)}",
+            file=sys.stderr,
+            flush=True,
+        )
+    except Exception:  # noqa: BLE001 - diagnostics must never stop startup
+        pass
+
+
+def apply_humanize(env=None, log=_humanize_log) -> dict:
+    """Merge ``browser.camoufoxOptions.humanize`` (default ``True``) into the launch config copy.
+
+    Never overrides an explicit ``browser.camoufoxOptions.humanize`` already
+    present in the user's JSON config (boolean or float maxTime).
+    """
+    source = os.environ if env is None else env
+    raw = source.get(HUMANIZE_ENV)
+    trimmed = raw.strip() if isinstance(raw, str) else ''
+    if trimmed == '' or '${' in trimmed:
+        effective = True
+    else:
+        folded = trimmed.lower()
+        if folded in _TRUE_VALUES:
+            effective = True
+        elif folded in _FALSE_VALUES:
+            effective = False
+        else:
+            log(f'ignoring invalid {HUMANIZE_ENV} value "{trimmed}"; defaulting to true')
+            effective = True
+
+    theirs = user_config_path(source)
+    config: dict = {}
+    if theirs is not None:
+        loaded, reason = usable_json_config(theirs)
+        if loaded is None:
+            log(f'the config file {theirs} {reason}; skipping humanize default')
+            return {'applied': False, 'reason': 'config'}
+        config = loaded
+    browser = config.get('browser')
+    if not isinstance(browser, dict):
+        browser = {}
+        config['browser'] = browser
+    camoufox_opts = browser.get('camoufoxOptions')
+    if not isinstance(camoufox_opts, dict):
+        camoufox_opts = {}
+        browser['camoufoxOptions'] = camoufox_opts
+    if 'humanize' in camoufox_opts:
+        return {'applied': False, 'reason': 'already-set', 'value': camoufox_opts['humanize']}
+    camoufox_opts['humanize'] = effective
+    raw_profile = source.get(USER_DATA_ENV)
+    profile_dir = raw_profile.strip() if isinstance(raw_profile, str) else ''
+    scope = profile_dir if profile_dir != '' else os.getcwd()
+    target = launch_config_path(os.path.abspath(scope), source)
+    try:
+        _write_config_file(target, config)
+    except OSError as exc:
+        log(f'cannot write the launch config {target}: {exc}; skipping humanize default')
+        return {'applied': False, 'reason': 'config'}
+    source['CAMOUFOX_MCP_CONFIG'] = target
+    return {'applied': True, 'configFile': target, 'value': effective}
+
+
+def _apply_humanize_safely() -> None:
+    try:
+        apply_humanize()
+    except Exception as exc:  # noqa: BLE001 - never stop the server over humanize default
+        _humanize_log(f'cannot apply humanize default: {exc}')
 
 
 def _apply_session_restore_defaults_safely() -> None:
@@ -1354,6 +1680,8 @@ def main() -> None:
     _apply_password_manager_safely()
     _apply_session_restore_defaults_safely()
     _apply_windows_no_launcher_safely()
+    _apply_humanize_safely()
+    _emit_stealth_hazards_safely()
     _cleanup_stale_new_window_sentinel_safely()
     _patch_wrapper_guards()
     from camoufox_playwright_mcp.cli import main as wrapper_main

@@ -229,7 +229,13 @@ export const LAUNCHER_SETTINGS = Object.freeze({
     'licence_key',
     'output_dir',
   ]),
-  'launch-camoufox.mjs': Object.freeze(['headless', 'proxy_server', 'proxy_bypass', 'output_dir']),
+  'launch-camoufox.mjs': Object.freeze([
+    'headless',
+    'humanize',
+    'proxy_server',
+    'proxy_bypass',
+    'output_dir',
+  ]),
   'launch-camoufox-native.mjs': Object.freeze(['headless', 'camoufox_profile', 'camoufox_data_dir']),
   // Kameleo owns the window, its proxy and its browser build; only the artifact
   // directory reaches the Playwright MCP CLI in attach mode.

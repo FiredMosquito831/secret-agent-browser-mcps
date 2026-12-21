@@ -180,6 +180,7 @@ const SHUTDOWN_GRACE_MS = 300;
 // profile held by another session (2.29.0, #70).
 const ENGINE_LOCK_RELEASE_WAIT_MS = 1500;
 const ENGINE_LOCK_RELEASE_WAIT_CHUNK_MS = 100;
+const CAMOUFOX_STEALTH_HAZARDS_PREFIX = '[camoufox-stealth-hazards] ';
 const LOG_PREFIX = '[secret-agent-browser-mcps-broker]';
 
 // Process reaping (2.29.0, #70). The kill-on-close Job Object guard starts as
@@ -3723,6 +3724,7 @@ const state = {
     exitCode: null,
     exitSignal: null,
     overlayResult: null,
+    stealthHazards: null,
     stderrLineBuffer: '',
     retiredForClose: false,
   },
@@ -4374,6 +4376,60 @@ function deadBackendToolError(name) {
   );
 }
 
+// Sanitize structured read-only stealth-hazard diagnostics emitted by
+// camoufox_entry.py (2.31.3). Keeps only expected metadata fields so unexpected
+// keys or paths never leak into browser_engine_status.
+function sanitizeStealthHazards(raw) {
+  if (raw === null || typeof raw !== 'object' || raw.version !== 1) {
+    return null;
+  }
+  const extensions = Array.isArray(raw.extensions)
+    ? raw.extensions
+        .filter((entry) => entry !== null && typeof entry === 'object' && typeof entry.id === 'string')
+        .map((entry) => ({
+          id: entry.id,
+          name: typeof entry.name === 'string' ? entry.name : entry.id,
+          version: typeof entry.version === 'string' ? entry.version : null,
+          reasons: Array.isArray(entry.reasons)
+            ? entry.reasons.filter((reason) => typeof reason === 'string')
+            : [],
+        }))
+    : [];
+  const stringList = (value) =>
+    Array.isArray(value) ? value.filter((item) => typeof item === 'string') : [];
+  return {
+    version: 1,
+    extensions,
+    userJsPrefs: stringList(raw.userJsPrefs),
+    camoucatPrefs: stringList(raw.camoucatPrefs),
+    identityNotes: stringList(raw.identityNotes),
+  };
+}
+
+function stealthHazardsReport() {
+  if (engine === null || engine.id !== PASSWORD_MANAGER_ENGINE_ID || state.backend.stealthHazards === null) {
+    return {};
+  }
+  return { stealthHazards: state.backend.stealthHazards };
+}
+
+function waitForEngineLockRelease(dir) {
+  let blocked = profileStillBlocked(dir);
+  if (blocked.blocked && blocked.engineLock !== null) {
+    // The engine lock (parent.lock) is an OS exclusive-open probe: a browser
+    // this session just stopped can keep the file held for a few milliseconds
+    // while Windows tears the process down. Wait a bounded moment for it to
+    // clear before declaring another session the owner; a lock another live
+    // browser really holds still refuses after the wait.
+    const deadline = Date.now() + ENGINE_LOCK_RELEASE_WAIT_MS;
+    while (blocked.blocked && Date.now() < deadline) {
+      sleepSync(ENGINE_LOCK_RELEASE_WAIT_CHUNK_MS);
+      blocked = profileStillBlocked(dir);
+    }
+  }
+  return blocked;
+}
+
 // One automatic restart: the dead backend is stopped, both lock reads run again,
 // launch.mjs is spawned once, the client's handshake is replayed through the
 // 2.16.0 machinery and the client is told its tool list is authoritative again.
@@ -4394,19 +4450,7 @@ function attemptDeadBackendRestart(reason) {
   // The single-seat rule is absolute: never start a second CloakBrowser. Both
   // start-time lock reads run again here, before anything is spawned.
   const dir = recoveryProfileDir();
-  let blocked = profileStillBlocked(dir);
-  if (blocked.blocked && blocked.engineLock !== null) {
-    // The engine lock (parent.lock) is an OS exclusive-open probe: a browser
-    // this session just stopped can keep the file held for a few milliseconds
-    // while Windows tears the process down. Wait a bounded moment for it to
-    // clear before declaring another session the owner; a lock another live
-    // browser really holds still refuses after the wait.
-    const deadline = Date.now() + ENGINE_LOCK_RELEASE_WAIT_MS;
-    while (blocked.blocked && Date.now() < deadline) {
-      sleepSync(ENGINE_LOCK_RELEASE_WAIT_CHUNK_MS);
-      blocked = profileStillBlocked(dir);
-    }
-  }
+  const blocked = waitForEngineLockRelease(dir);
   if (blocked.blocked) {
     if (singleSeat) {
       // A held profile goes down the existing 2.16.0 hold path, never a restart:
@@ -5748,6 +5792,8 @@ function statusPayload() {
     // Search engines (2.17.0), the same additive camoufox-only group
     // browser_capabilities reports.
     ...searchEnginesReport(),
+    // Read-only stealth-hazard diagnostics (2.31.3), additive and Camoufox-only.
+    ...stealthHazardsReport(),
     // Provisioning state (2.22.0), the same additive group browser_capabilities
     // reports, so a status read alone shows whether the runtime was reused, built
     // or refused because another session owned it.
@@ -6860,6 +6906,10 @@ function handleClientRequest(message, rawLine) {
         killBackendTree(retiring);
       }
       state.child = null;
+      const retireDir = recoveryProfileDir();
+      if (state.profile.engineLock !== null && retireDir !== null) {
+        waitForEngineLockRelease(retireDir);
+      }
       log(`browser-close retire: restarting launcher for next tool call "${String(name)}"`);
       startBackend();
       if (state.child === null) {
@@ -7240,6 +7290,7 @@ function startBackend() {
   const launcher = path.join(PLUGIN_ROOT, resolveLauncherName(state.engine));
   state.backend.state = 'starting';
   state.backend.overlayResult = null;
+  state.backend.stealthHazards = null;
   state.backend.stderrLineBuffer = '';
   state.backend.retiredForClose = false;
   state.spawnedAt = Date.now();
@@ -7327,6 +7378,17 @@ function startBackend() {
           }
         } catch {
           // Ignore malformed diagnostic lines; fall back to the shared record.
+        }
+      } else if (raw.startsWith(CAMOUFOX_STEALTH_HAZARDS_PREFIX)) {
+        try {
+          const parsed = sanitizeStealthHazards(
+            JSON.parse(raw.slice(CAMOUFOX_STEALTH_HAZARDS_PREFIX.length)),
+          );
+          if (parsed !== null) {
+            state.backend.stealthHazards = parsed;
+          }
+        } catch {
+          // Ignore malformed diagnostic lines.
         }
       }
       newlineIndex = state.backend.stderrLineBuffer.indexOf('\n');

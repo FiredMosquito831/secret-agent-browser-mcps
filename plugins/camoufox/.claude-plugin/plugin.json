@@ -1,7 +1,7 @@
 {
   "name": "camoufox",
   "displayName": "Camoufox",
-  "version": "2.31.2",
+  "version": "2.31.3",
   "description": "Camoufox stealth Firefox through the Playwright MCP tool contract. Adapted from swimmwatch/cloakbrowser-mcp (MIT); this repository adds a complete, proper stealth implementation for agentic harnesses and tasks. Provisions a pinned uv, a managed Python and the engine venv automatically; the pinned Camoufox browser build downloads on first use and runs through a plugin-owned overlay that restores the stock search engines (Google by default). Portable profile by default; no CDP.",
   "author": {
     "name": "FiredMosquito831"
@@ -15,6 +15,12 @@
       "title": "Headless",
       "description": "Run the browser without a window.\n\nDefault: false\n\nNotes:\n  - Headed mode is measurably less detectable, so leave this off unless you need a\n    server with no display.\n  - The launchers write the effective value explicitly: a missing or unsubstituted\n    value means headed (false), never the engine's own headless default, and\n    browser_capabilities reports the branch it took under launcherSettings.",
       "default": false
+    },
+    "humanize": {
+      "type": "boolean",
+      "title": "Humanised input",
+      "description": "Human-like cursor movement trajectories instead of instant pointer jumps.\n\nDefault: true\n\nNotes:\n  - Camoufox supports boolean humanize (typical max ~1.5 s cursor movement), not\n    CloakBrowser's named human_preset modes.\n  - An explicit browser.camoufoxOptions.humanize value (boolean or float max time)\n    in your CAMOUFOX_MCP_CONFIG JSON file is preserved unchanged.\n  - The launcher writes the effective value explicitly: a missing or unsubstituted\n    value means true, and browser_capabilities reports it under launcherSettings.",
+      "default": true
     },
     "tool_profile": {
       "type": "string",
