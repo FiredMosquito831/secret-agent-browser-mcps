@@ -15,7 +15,7 @@ import path from 'node:path';
 import process from 'node:process';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { holdEngineLock, manifestProfileLock } from '@tests/helpers/engine-lock-holder.js';
 
 // profile_isolation=copy (2.12.0). A copy session runs the browser on a
@@ -1317,5 +1317,193 @@ describe('broker copy mode', () => {
     expect(result.status).toBe(0);
     expect(result.stdout).toContain('--prune');
     expect(existsSync(leftover)).toBe(true);
+  });
+});
+
+interface FastCopyModule {
+  planCopy(
+    sourceDir: string,
+    options?: { engineLockFile?: string | null; identityKeep?: string[] | null },
+  ): {
+    directories: string[];
+    files: { source: string; relative: string; bytes: number }[];
+    topLevel: { path: string; type: string; files: number; bytes: number; excluded: string | null }[];
+    bytes: number;
+  };
+  restrictPlanToIdentity(
+    plan: unknown,
+    patterns: string[],
+  ): {
+    directories: string[];
+    files: { source: string; relative: string; bytes: number }[];
+    topLevel: { path: string; type: string; files: number; bytes: number; excluded: string | null }[];
+    bytes: number;
+  };
+  identityKeepIndex(relative: string, patterns: string[]): number;
+  copyFileAsyncWithRetry(source: string, target: string): Promise<{ attempts: number; error: null }>;
+  copyPlanToTargetAsync(
+    plan: { directories: string[]; files: { source: string; relative: string }[] },
+    targetDir: string,
+    options?: { targetName?: string; concurrency?: number },
+  ): Promise<void>;
+}
+
+describe('fast identity copy (2.31.6)', () => {
+  it('compiled RegExp identityKeepIndex matches exact segment semantics across edge cases', async () => {
+    const mod = (await import(profileModulePath.href)) as unknown as FastCopyModule;
+    const patterns = [
+      '.camoufox-identity.json',
+      '**/cookies.sqlite',
+      'storage/default/*/idb/**',
+      'storage/*/*/ls/**',
+      'storage/default/*/.metadata*',
+      'a/**/b/**/c',
+      'literal+name(1).db',
+    ];
+    expect(mod.identityKeepIndex('.camoufox-identity.json', patterns)).toBe(0);
+    expect(mod.identityKeepIndex('.CAMOUFOX-IDENTITY.JSON', patterns)).toBe(0);
+    expect(mod.identityKeepIndex('cookies.sqlite', patterns)).toBe(1);
+    expect(mod.identityKeepIndex('sub/dir/COOKIES.SQLITE', patterns)).toBe(1);
+    expect(mod.identityKeepIndex('notcookies.sqlite', patterns)).toBe(-1);
+    expect(mod.identityKeepIndex('storage/default/https+++a.test/idb/123.sqlite', patterns)).toBe(2);
+    expect(mod.identityKeepIndex('storage/default/https+++a.test/idb/123.files/blob', patterns)).toBe(2);
+    expect(mod.identityKeepIndex('storage/default/https+++a.test/idb', patterns)).toBe(2);
+    expect(mod.identityKeepIndex('storage\\default\\https+++a.test\\ls\\data.sqlite', patterns)).toBe(3);
+    // Exact matchSegments semantics: non-"*" non-"**" segments are literal.
+    expect(mod.identityKeepIndex('storage/default/https+++a.test/.metadata*', patterns)).toBe(4);
+    expect(mod.identityKeepIndex('storage/default/https+++a.test/.metadata-v2', patterns)).toBe(-1);
+    expect(mod.identityKeepIndex('a/b/c', patterns)).toBe(5);
+    expect(mod.identityKeepIndex('a/x/b/c', patterns)).toBe(5);
+    expect(mod.identityKeepIndex('a/x/y/b/z/w/c', patterns)).toBe(5);
+    expect(mod.identityKeepIndex('a/xb/c', patterns)).toBe(-1);
+    expect(mod.identityKeepIndex('literal+name(1).db', patterns)).toBe(6);
+    expect(mod.identityKeepIndex('literalXname(1).db', patterns)).toBe(-1);
+    expect(mod.identityKeepIndex('storage/permanent/chrome/idb/1.sqlite', patterns)).toBe(-1);
+  });
+
+  it('pruned planCopy + restrictPlanToIdentity equals unpruned plan byte-for-byte', async () => {
+    const mod = (await import(profileModulePath.href)) as unknown as FastCopyModule;
+    const src = tempRoot('fast-copy-eq-');
+    writeFile(path.join(src, '.camoufox-identity.json'), '{"id":1}');
+    writeFile(path.join(src, 'COOKIES.SQLITE'), 'cookies-data');
+    writeFile(path.join(src, 'cookies.sqlite-wal'), 'cookies-wal-data');
+    writeFile(path.join(src, 'places.sqlite'), 'places-data');
+    writeFile(path.join(src, 'places.sqlite-wal'), 'places-wal-data');
+    writeFile(path.join(src, 'only-wal.sqlite'), 'only-wal-base');
+    writeFile(path.join(src, 'only-wal.sqlite-wal'), 'only-wal-tail');
+    writeFile(path.join(src, 'extensions', 'ext.xpi'), 'xpi-bytes');
+    writeFile(path.join(src, 'storage', 'default', 'https+++site.test', 'idb', '1.sqlite'), 'idb-1');
+    writeFile(path.join(src, 'storage', 'default', 'https+++site.test', 'idb', '1.files', 'b'), 'blob');
+    writeFile(path.join(src, 'storage', 'default', 'https+++site.test', 'ls', 'data.sqlite'), 'ls-1');
+    writeFile(path.join(src, 'storage', 'default', 'https+++site.test', '.metadata-v2'), 'meta-v2');
+    writeFile(path.join(src, 'storage', 'permanent', 'chrome', 'idb', 'big.sqlite'), 'permanent-skip');
+    writeFile(path.join(src, 'unrelated', 'deep', 'nested', 'junk.bin'), 'junk-skip');
+    writeFile(path.join(src, 'parent.lock'), '');
+
+    const keep = [
+      '.camoufox-identity.json',
+      'cookies.sqlite',
+      'only-wal.sqlite-wal',
+      'extensions/**',
+      'storage/*/*/ls/**',
+      'storage/default/*/idb/**',
+      'storage/default/*/.metadata*',
+    ];
+    const unpruned = mod.restrictPlanToIdentity(mod.planCopy(src, { engineLockFile: 'parent.lock' }), keep);
+    const prunedRaw = mod.planCopy(src, { engineLockFile: 'parent.lock', identityKeep: keep });
+    const pruned = mod.restrictPlanToIdentity(prunedRaw, keep);
+
+    expect(pruned.files.map((f) => `${f.relative}:${f.bytes}`)).toEqual(
+      unpruned.files.map((f) => `${f.relative}:${f.bytes}`),
+    );
+    expect(pruned.directories).toEqual(unpruned.directories);
+    expect(pruned.bytes).toBe(unpruned.bytes);
+    expect(pruned.topLevel).toEqual(unpruned.topLevel);
+    // Companion pairing works in both directions: db->wal and wal->db.
+    const rels = pruned.files.map((f) => f.relative.replaceAll('\\', '/'));
+    expect(rels).toContain('cookies.sqlite-wal');
+    expect(rels).toContain('only-wal.sqlite');
+    expect(rels).not.toContain('storage/permanent/chrome/idb/big.sqlite');
+    expect(rels).not.toContain('unrelated/deep/nested/junk.bin');
+    // Unrelated deep directories (and idb under storage/permanent) were never walked.
+    // Note: storage/permanent is entered only because 'storage/*/*/ls/**' matches it at depth 2.
+    const walkedDirs = prunedRaw.directories.map((d) => d.replaceAll('\\', '/'));
+    expect(walkedDirs).not.toContain('storage/permanent/chrome/idb');
+    expect(walkedDirs).not.toContain('unrelated');
+  });
+
+  it('copyPlanToTargetAsync copies in parallel, refuses existing target, and cleans up partial failure', async () => {
+    const mod = (await import(profileModulePath.href)) as unknown as FastCopyModule;
+    const root = tempRoot('fast-copy-async-');
+    const src = path.join(root, 'src');
+    const files: { source: string; relative: string }[] = [];
+    for (let i = 0; i < 40; i += 1) {
+      const rel = path.join(i % 2 === 0 ? 'a/b' : 'c/d/e', `file-${i}.bin`);
+      const abs = path.join(src, rel);
+      writeFile(abs, `payload-${i}`);
+      files.push({ source: abs, relative: rel });
+    }
+    const plan = { directories: ['a', 'a/b', 'c', 'c/d', 'c/d/e'], files };
+
+    const dst = path.join(root, 'nested', 'dst');
+    await mod.copyPlanToTargetAsync(plan, dst, { targetName: 'dst', concurrency: 16 });
+    for (let i = 0; i < 40; i += 1) {
+      const rel = path.join(i % 2 === 0 ? 'a/b' : 'c/d/e', `file-${i}.bin`);
+      expect(readFileSync(path.join(dst, rel), 'utf8')).toBe(`payload-${i}`);
+    }
+
+    // destination-exists refuses and preserves existing contents.
+    const existing = path.join(root, 'existing');
+    writeFile(path.join(existing, 'keep.txt'), 'keep');
+    await expect(
+      mod.copyPlanToTargetAsync(plan, existing, { targetName: 'existing', concurrency: 16 }),
+    ).rejects.toThrow(/already exists/);
+    expect(readFileSync(path.join(existing, 'keep.txt'), 'utf8')).toBe('keep');
+
+    // Missing source file removes partial destination cleanly.
+    const partialDst = path.join(root, 'partial-parent', 'partial-dst');
+    const failingPlan = {
+      directories: ['a', 'a/b'],
+      files: [files[0], { source: path.join(src, 'does-not-exist.bin'), relative: 'a/b/missing.bin' }],
+    };
+    await expect(
+      mod.copyPlanToTargetAsync(failingPlan, partialDst, { targetName: 'partial-dst', concurrency: 16 }),
+    ).rejects.toThrow(/Copying the profile failed/);
+    expect(existsSync(partialDst)).toBe(false);
+    expect(existsSync(path.join(root, 'partial-parent'))).toBe(false);
+  });
+
+  it('copyFileAsyncWithRetry retries transient EBUSY and succeeds', async () => {
+    vi.resetModules();
+    let calls = 0;
+    vi.doMock('node:fs/promises', async (importOriginal) => {
+      const actual = await importOriginal<typeof import('node:fs/promises')>();
+      return {
+        ...actual,
+        copyFile: async (srcPath: string, dstPath: string) => {
+          calls += 1;
+          if (calls < 3) {
+            const err = new Error('resource busy or locked') as NodeJS.ErrnoException;
+            err.code = 'EBUSY';
+            throw err;
+          }
+          return actual.copyFile(srcPath, dstPath);
+        },
+      };
+    });
+    try {
+      const mocked = (await import(profileModulePath.href)) as unknown as FastCopyModule;
+      const root = tempRoot('fast-copy-ebusy-');
+      const src = path.join(root, 'src.txt');
+      const dst = path.join(root, 'dst.txt');
+      writeFile(src, 'ok-after-retry');
+      const result = await mocked.copyFileAsyncWithRetry(src, dst);
+      expect(result.attempts).toBe(3);
+      expect(calls).toBe(3);
+      expect(readFileSync(dst, 'utf8')).toBe('ok-after-retry');
+    } finally {
+      vi.doUnmock('node:fs/promises');
+      vi.resetModules();
+    }
   });
 });
