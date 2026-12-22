@@ -51,13 +51,63 @@ async function readJson(path) {
   return JSON.parse(await readFile(path, 'utf8'));
 }
 
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
 async function readScopes(harnessDocument) {
   if (!harnessDocument) return null;
   try {
-    return JSON.parse(await readFile(harnessDocument, 'utf8')).scopes ?? null;
+    const parsed = JSON.parse(await readFile(harnessDocument, 'utf8'));
+    return isPlainObject(parsed?.scopes) ? parsed.scopes : null;
   } catch {
     return null;
   }
+}
+
+async function readProfilesDocument(engineDir) {
+  try {
+    const parsed = await readJson(join(engineDir, 'engines', 'profiles.json'));
+    return isPlainObject(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function validateScopedSettings(precedence, rawSettings, { scopeLabel, profiles, log }) {
+  if (!isPlainObject(rawSettings)) {
+    return null;
+  }
+  const candidateEnv = {};
+  const attempted = new Set();
+  for (const key of precedence.DOCUMENT_SETTINGS_KEYS) {
+    const envName = precedence.SETTINGS_ENV_NAMES[key];
+    if (!envName || !Object.hasOwn(rawSettings, key)) continue;
+    const raw = rawSettings[key];
+    if (typeof raw !== 'string') {
+      log(`scopes.${scopeLabel}: ignoring non-string "${key}" setting.`);
+      continue;
+    }
+    if (raw.trim() === '') continue;
+    if (/[\r\n]/.test(raw)) {
+      log(`scopes.${scopeLabel}: ignoring multi-line "${key}" setting.`);
+      continue;
+    }
+    attempted.add(key);
+    candidateEnv[envName] = raw;
+  }
+  if (attempted.size === 0) {
+    return { attempted, report: {} };
+  }
+  const validated = precedence.resolveLayeredSettings({
+    env: candidateEnv,
+    documents: {},
+    settingsLevel: 'auto',
+    dataRootEnabled: true,
+    profiles,
+    log,
+  });
+  return { attempted, report: validated.report };
 }
 
 export async function composeEnvironment({
@@ -111,21 +161,57 @@ export async function composeEnvironment({
     log,
   });
   const scopes = await readScopes(documents.documents?.harness?.path);
+  const entryScopeSettings = isPlainObject(scopes?.entries?.[entry]?.settings)
+    ? scopes.entries[entry].settings
+    : {};
+  const projectScopeSettings = isPlainObject(scopes?.projects?.[resolve(cwd)]?.settings)
+    ? scopes.projects[resolve(cwd)].settings
+    : {};
   const scopedValues = {
-    entry: scopes?.entries?.[entry]?.settings ?? {},
-    project: scopes?.projects?.[resolve(cwd)]?.settings ?? {},
+    entry: entryScopeSettings,
+    project: projectScopeSettings,
   };
   const childEnv = { ...layered.env };
-  for (const key of precedence.DOCUMENT_SETTINGS_KEYS) {
-    const envName = precedence.SETTINGS_ENV_NAMES[key];
-    if (!envName || !env) continue;
-    const host = env[envName];
-    const engineValue = key === 'ping_timeout_ms' ? env.PLAYWRIGHT_MCP_PING_TIMEOUT_MS : undefined;
-    if ((host !== undefined && String(host).trim() !== '') || engineValue !== undefined) continue;
-    const scoped = scopedValues.project[key] ?? scopedValues.entry[key];
-    if (typeof scoped !== 'string') continue;
-    if (scoped === '') delete childEnv[envName];
-    else childEnv[envName] = scoped;
+  const applyScopes =
+    documents.enabled && settingsLevel.value !== 'global' && settingsLevel.value !== 'harness';
+  if (applyScopes) {
+    const hasScopedEntries =
+      Object.keys(scopedValues.project).length > 0 || Object.keys(scopedValues.entry).length > 0;
+    if (hasScopedEntries) {
+      const profiles = await readProfilesDocument(engineDir);
+      const projectValidated = validateScopedSettings(precedence, scopedValues.project, {
+        scopeLabel: 'project',
+        profiles,
+        log,
+      });
+      const entryValidated = validateScopedSettings(precedence, scopedValues.entry, {
+        scopeLabel: 'entry',
+        profiles,
+        log,
+      });
+      for (const key of precedence.DOCUMENT_SETTINGS_KEYS) {
+        const envName = precedence.SETTINGS_ENV_NAMES[key];
+        if (!envName || !env) continue;
+        const host = env[envName];
+        const engineValue = key === 'ping_timeout_ms' ? env.PLAYWRIGHT_MCP_PING_TIMEOUT_MS : undefined;
+        if ((host !== undefined && String(host).trim() !== '') || engineValue !== undefined) continue;
+        const candidates = [
+          { label: 'project', validated: projectValidated },
+          { label: 'entry', validated: entryValidated },
+        ];
+        for (const { label, validated } of candidates) {
+          if (!validated || !validated.attempted.has(key)) continue;
+          const result = validated.report[key];
+          if (result?.source === 'setting') {
+            if (result.value === null || result.value === undefined) delete childEnv[envName];
+            else childEnv[envName] = String(result.value);
+            break;
+          }
+          const reason = result?.skipped?.[0]?.reason ?? 'invalid value';
+          log(`scopes.${label}: ignoring "${key}" (${reason}).`);
+        }
+      }
+    }
   }
   const server = mcp[Object.keys(mcp)[0]] ?? {};
   for (const [name, raw] of Object.entries(server.env ?? {})) {
@@ -161,7 +247,19 @@ export async function composeEnvironment({
 
 export async function runShim(argv = process.argv.slice(2), io = {}) {
   const options = parseShimArgs(argv);
-  const dataRoot = process.env.STEALTH_DATA_DIR ?? resolve(io.dataRoot ?? process.cwd());
+  const envDataRoot =
+    typeof process.env.STEALTH_DATA_DIR === 'string' && process.env.STEALTH_DATA_DIR.trim() !== ''
+      ? resolve(process.env.STEALTH_DATA_DIR.trim())
+      : null;
+  const dataRoot = envDataRoot ?? (io.dataRoot ? resolve(io.dataRoot) : null);
+  if (!dataRoot) {
+    throw new SabmError(
+      'refused',
+      'missing-data-root',
+      'STEALTH_DATA_DIR is not set; refusing to guess the data root from the current working directory.',
+      'Restart through the managed harness entry or set STEALTH_DATA_DIR.',
+    );
+  }
   // Auto-update runs on every fresh connection before the broker is chosen.
   // It is bounded, throttled per root and fail-open: it never throws here and
   // never touches a broker that is already running.

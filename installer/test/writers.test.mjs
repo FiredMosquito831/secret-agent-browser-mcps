@@ -107,6 +107,7 @@ test('refusals: unparseable file, inline TOML, directory and Windows OpenCode', 
     tree,
     {
       platform: 'win32',
+      env: { XDG_CONFIG_HOME: '' },
     },
   );
   assert.equal(windows.code, 2);
@@ -183,4 +184,64 @@ test('enable/disable splice only our entry and Claude Code stays print-only', as
   assert.match(printed.jsonLines[0].commands[0], /claude plugin disable/);
   assert.deepEqual(printed.jsonLines[0].writes, []);
   assert.deepEqual(await snapshotTree(claude.root), before);
+});
+
+test('install --config reports settingsWritten only when settings are actually written', async () => {
+  const tree = await makeTree('codex', 'user');
+  const dry = await invoke(
+    [
+      'install',
+      'codex',
+      '--config',
+      'headless=true',
+      '--dry-run',
+      '--from',
+      SCHEMA_FROM,
+      '--data-root',
+      tree.dataRoot,
+      '--json',
+    ],
+    tree,
+  );
+  assert.equal(dry.code, 0, dry.out);
+  assert.deepEqual(dry.jsonLines[0].writes, []);
+  assert.deepEqual(dry.jsonLines[0].settingsWritten, []);
+
+  const first = await invoke(
+    [
+      'install',
+      'codex',
+      '--config',
+      'headless=true',
+      '--from',
+      SCHEMA_FROM,
+      '--data-root',
+      tree.dataRoot,
+      '--json',
+    ],
+    tree,
+  );
+  assert.equal(first.code, 0, first.out);
+  assert.equal(first.jsonLines[0].changed, true);
+  assert.deepEqual(first.jsonLines[0].settingsWritten, [{ key: 'headless', value: 'true' }]);
+
+  const second = await invoke(
+    [
+      'install',
+      'codex',
+      '--config',
+      'humanize=false',
+      '--from',
+      SCHEMA_FROM,
+      '--data-root',
+      tree.dataRoot,
+      '--json',
+    ],
+    tree,
+  );
+  assert.equal(second.code, 0, second.out);
+  assert.equal(second.jsonLines[0].changed, false);
+  assert.deepEqual(second.jsonLines[0].writes, []);
+  assert.deepEqual(second.jsonLines[0].settingsWritten, []);
+  assert.ok(second.jsonLines[0].warnings.some((line) => line.includes('already current')));
 });

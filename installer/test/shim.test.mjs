@@ -4,7 +4,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
-import { composeEnvironment } from '../src/shim-runtime.mjs';
+import { composeEnvironment, runShim } from '../src/shim-runtime.mjs';
 import { shimPath } from '../src/paths.mjs';
 import { readCurrent } from '../src/engine.mjs';
 import { writeSettingsValue, SETTINGS_ENV_NAMES } from '../src/settings-documents.mjs';
@@ -415,4 +415,108 @@ process.stdout.write(JSON.stringify({ code, out: out.join('') }));
   const body = JSON.parse(child.stdout);
   assert.equal(body.code, 3);
   assert.match(body.out, /start-handshake/);
+});
+
+test('shim validates scoped values, honours STEALTH_SETTINGS_LEVEL, and refuses missing STEALTH_DATA_DIR', async () => {
+  const tree = await installedTree();
+  await writeSettingsValue({
+    dataRoot: tree.dataRoot,
+    harness: 'codex',
+    level: 'global',
+    key: 'headless',
+    value: 'false',
+  });
+  await writeSettingsValue({
+    dataRoot: tree.dataRoot,
+    harness: 'codex',
+    level: 'harness',
+    key: 'humanize',
+    value: 'true',
+  });
+  const harnessDocPath = join(tree.dataRoot, 'settings.d', 'codex.json');
+  const harnessDoc = JSON.parse(await readFile(harnessDocPath, 'utf8'));
+  harnessDoc.scopes = {
+    entries: {
+      cloakbrowser: {
+        settings: {
+          headless: 'true',
+          humanize: 'not-a-bool',
+          tool_profile: 'portable',
+          on_locked: 'copy\nEVIL=1',
+        },
+      },
+    },
+    projects: {
+      [tree.project]: {
+        settings: {
+          headless: 'bogus',
+          humanize: '',
+          copy_contents: 'identity',
+          tool_profile: 'minimal',
+          account: '${UNSET}',
+        },
+      },
+    },
+  };
+  await writeFile(harnessDocPath, `${JSON.stringify(harnessDoc, null, 2)}\n`);
+
+  const logs = [];
+  const auto = await composeEnvironment({
+    dataRoot: tree.dataRoot,
+    harness: 'codex',
+    entry: 'cloakbrowser',
+    env: baseEnv(tree),
+    cwd: tree.project,
+    log: (line) => logs.push(line),
+  });
+  // Invalid project headless falls through to valid entry headless=true.
+  assert.equal(auto.env[SETTINGS_ENV_NAMES.headless], 'true');
+  // Invalid entry humanize and empty project humanize fall through to harness humanize=true.
+  assert.equal(auto.env[SETTINGS_ENV_NAMES.humanize], 'true');
+  // Invalid project tool_profile ('minimal') falls through to valid entry 'portable' via engines/profiles.json.
+  assert.equal(auto.env[SETTINGS_ENV_NAMES.tool_profile], 'portable');
+  // Valid project copy_contents is applied.
+  assert.equal(auto.env[SETTINGS_ENV_NAMES.copy_contents], 'identity');
+  // Multi-line on_locked and placeholder account are ignored (plugin defaults stay).
+  assert.equal(auto.env[SETTINGS_ENV_NAMES.on_locked], 'copy');
+  assert.equal(auto.env[SETTINGS_ENV_NAMES.account], '');
+  assert.ok(logs.some((line) => line.includes('scopes.project') && line.includes('headless')));
+  assert.ok(logs.some((line) => line.includes('scopes.project') && line.includes('tool_profile')));
+  assert.ok(logs.some((line) => line.includes('scopes.entry') && line.includes('on_locked')));
+  assert.ok(logs.some((line) => line.includes('scopes.project') && line.includes('account')));
+
+  // STEALTH_SETTINGS_LEVEL=global ignores entry/project scopes completely.
+  const globalForced = await composeEnvironment({
+    dataRoot: tree.dataRoot,
+    harness: 'codex',
+    entry: 'cloakbrowser',
+    env: baseEnv(tree, { STEALTH_SETTINGS_LEVEL: 'global' }),
+    cwd: tree.project,
+  });
+  assert.equal(globalForced.env[SETTINGS_ENV_NAMES.headless], 'false');
+  assert.equal(globalForced.env[SETTINGS_ENV_NAMES.tool_profile], 'full');
+
+  // STEALTH_SETTINGS_LEVEL=harness ignores entry/project scopes completely.
+  const harnessForced = await composeEnvironment({
+    dataRoot: tree.dataRoot,
+    harness: 'codex',
+    entry: 'cloakbrowser',
+    env: baseEnv(tree, { STEALTH_SETTINGS_LEVEL: 'harness' }),
+    cwd: tree.project,
+  });
+  assert.equal(harnessForced.env[SETTINGS_ENV_NAMES.headless], 'false');
+  assert.equal(harnessForced.env[SETTINGS_ENV_NAMES.humanize], 'true');
+  assert.equal(harnessForced.env[SETTINGS_ENV_NAMES.tool_profile], 'full');
+
+  // runShim refuses missing STEALTH_DATA_DIR instead of falling back to process.cwd().
+  const saved = process.env.STEALTH_DATA_DIR;
+  delete process.env.STEALTH_DATA_DIR;
+  try {
+    await assert.rejects(
+      runShim(['--harness', 'codex', '--entry', 'cloakbrowser']),
+      (error) => error?.kind === 'missing-data-root',
+    );
+  } finally {
+    if (saved !== undefined) process.env.STEALTH_DATA_DIR = saved;
+  }
 });
