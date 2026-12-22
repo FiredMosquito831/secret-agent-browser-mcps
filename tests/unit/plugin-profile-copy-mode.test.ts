@@ -92,12 +92,27 @@ interface CopyModule {
   listSessionCopies(
     engineId: string,
     dataDir: string,
-    options?: { engineLockDescriptor?: object | null; currentDir?: string | null },
+    options?: {
+      engineLockDescriptor?: object | null;
+      currentDir?: string | null;
+      platform?: string;
+      selfPid?: number;
+      isAlive?: (pid: number) => boolean;
+      processInfo?: (pid: number) => { parentPid?: number; name?: string; commandLine?: string } | null;
+    },
   ): { root: string; copies: Record<string, unknown>[]; error?: string };
   pruneSessionCopies(
     engineId: string,
     dataDir: string,
-    options?: { engineLockDescriptor?: object | null; currentDir?: string | null; dryRun?: boolean },
+    options?: {
+      engineLockDescriptor?: object | null;
+      currentDir?: string | null;
+      dryRun?: boolean;
+      platform?: string;
+      selfPid?: number;
+      isAlive?: (pid: number) => boolean;
+      processInfo?: (pid: number) => { parentPid?: number; name?: string; commandLine?: string } | null;
+    },
   ): {
     root: string;
     removed: { path: string }[];
@@ -703,6 +718,146 @@ describe('session copy names and listing', () => {
       });
       expect(pruned.removed).toEqual([]);
       expect(existsSync(active)).toBe(true);
+    } finally {
+      await holder.stop();
+    }
+  });
+
+  it('reclassifies recycled non-node PIDs as leftover on Windows when no engine lock is live', () => {
+    const root = tempRoot('copy-recycled-pid-');
+    const sessionsRoot = path.join(root, 'profiles', 'camoufox', '.sessions');
+    const recycledOwner = path.join(sessionsRoot, 'default-20261118-223941-18540');
+    const liveBroker = path.join(sessionsRoot, 'default-20261118-223943-18542');
+    const liveNode = path.join(sessionsRoot, 'default-20261118-223944-18543');
+    const unknownProbe = path.join(sessionsRoot, 'default-20261118-223945-18544');
+    const selfOwner = path.join(sessionsRoot, 'default-20261118-223946-18545');
+    for (const dir of [recycledOwner, liveBroker, liveNode, unknownProbe, selfOwner]) {
+      writeFile(path.join(dir, 'x'), 'x');
+    }
+    writeJson(path.join(recycledOwner, '.session-owner.json'), {
+      pid: 18540,
+      createdAt: '2026-11-18T22:39:41.000Z',
+      baseDir: 'b',
+    });
+    writeJson(path.join(liveBroker, '.session-owner.json'), {
+      pid: 18542,
+      createdAt: '2026-11-18T22:39:43.000Z',
+      baseDir: 'b',
+    });
+    writeJson(path.join(liveNode, '.session-owner.json'), {
+      pid: 18543,
+      createdAt: '2026-11-18T22:39:44.000Z',
+      baseDir: 'b',
+    });
+    writeJson(path.join(unknownProbe, '.session-owner.json'), {
+      pid: 18544,
+      createdAt: '2026-11-18T22:39:45.000Z',
+      baseDir: 'b',
+    });
+    writeJson(path.join(selfOwner, '.session-owner.json'), {
+      pid: process.pid,
+      createdAt: '2026-11-18T22:39:46.000Z',
+      baseDir: 'b',
+    });
+
+    const probed: number[] = [];
+    const infoMap = new Map<number, { name: string; commandLine: string } | null>([
+      [18540, { name: 'svchost.exe', commandLine: '' }],
+      [18542, { name: 'node.exe', commandLine: 'node.exe D:\\app\\plugins\\camoufox\\broker.mjs' }],
+      [18543, { name: 'node.exe', commandLine: 'node.exe D:\\app\\node_modules\\cloakbrowser-mcp\\cli.js' }],
+      [18544, null],
+    ]);
+
+    const listed = profile.listSessionCopies('camoufox', root, {
+      platform: 'win32',
+      selfPid: process.pid,
+      isAlive: (pid) => infoMap.has(pid) || pid === process.pid,
+      processInfo: (pid) => {
+        probed.push(pid);
+        return infoMap.get(pid) ?? null;
+      },
+    });
+    // selfPid is never probed; recycled PID with no live engine lock is classified leftover.
+    expect(probed).not.toContain(process.pid);
+    expect(listed.copies.map((copy) => [path.basename(String(copy.path)), copy.state])).toEqual([
+      ['default-20261118-223941-18540', 'leftover'],
+      ['default-20261118-223943-18542', 'active'],
+      ['default-20261118-223944-18543', 'active'],
+      ['default-20261118-223945-18544', 'active'],
+      ['default-20261118-223946-18545', 'active'],
+    ]);
+  });
+
+  it.skipIf(process.platform !== 'win32')(
+    'reclassifies a live non-node bridge lock PID as leftover on Windows via real PID probe',
+    () => {
+      const root = tempRoot('copy-recycled-bridge-');
+      const sessionsRoot = path.join(root, 'profiles', 'camoufox', '.sessions');
+      const systemRoot = process.env.SystemRoot ?? process.env.windir ?? 'C:\\Windows';
+      const child = spawn(path.join(systemRoot, 'System32', 'sort.exe'), [], {
+        stdio: ['pipe', 'ignore', 'ignore'],
+        windowsHide: true,
+      });
+      try {
+        expect(child.pid).toBeDefined();
+        const recycledBridge = path.join(sessionsRoot, `default-20261118-223942-${child.pid}`);
+        writeFile(path.join(recycledBridge, 'x'), 'x');
+        writeJson(path.join(recycledBridge, '.cloakbrowser-mcp-profile.lock'), {
+          pid: child.pid,
+          createdAt: '2026-11-18T22:39:42.000Z',
+          userDataDir: recycledBridge,
+        });
+        const listed = profile.listSessionCopies('camoufox', root, {
+          platform: 'win32',
+          selfPid: process.pid,
+        });
+        expect(listed.copies.map((copy) => copy.state)).toEqual(['leftover']);
+      } finally {
+        try {
+          child.stdin.end();
+        } catch {
+          // Already closed.
+        }
+        if (child.pid !== undefined) {
+          try {
+            process.kill(child.pid);
+          } catch {
+            // Already exited.
+          }
+        }
+      }
+    },
+  );
+
+  it('keeps a copy with a live engine lock active even when its owner PID was recycled', async (t) => {
+    const root = tempRoot('copy-engine-beats-recycled-');
+    const sessionsRoot = path.join(root, 'profiles', 'cloak', '.sessions');
+    const active = path.join(sessionsRoot, 'default-20261118-223941-19999');
+    writeFile(path.join(active, 'lockfile'), '');
+    writeJson(path.join(active, '.session-owner.json'), {
+      pid: 19999,
+      createdAt: '2026-11-18T22:39:41.000Z',
+      baseDir: 'b',
+    });
+    const holder = await holdEngineLock(t, {
+      file: path.join(active, 'lockfile'),
+      profileDir: active,
+      descriptor: manifestProfileLock('cloak'),
+    });
+    try {
+      let probed = false;
+      const listed = profile.listSessionCopies('cloak', root, {
+        engineLockDescriptor: { file: 'lockfile', owner: 'exclusive-open-write' },
+        platform: 'win32',
+        selfPid: process.pid,
+        isAlive: () => true,
+        processInfo: () => {
+          probed = true;
+          return { name: 'svchost.exe', commandLine: '' };
+        },
+      });
+      expect(listed.copies.map((copy) => copy.state)).toEqual(['active']);
+      expect(probed).toBe(false);
     } finally {
       await holder.stop();
     }

@@ -21,10 +21,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 // safe branch disables that heartbeat (`ping_timeout_ms` 0) when the value is
 // unset, empty, a placeholder or invalid, while an explicit
 // `PLAYWRIGHT_MCP_PING_TIMEOUT_MS` still wins as the operator escape hatch.
-// Since 2.28.0 the shipped manifest default is 99999999 (a high deadline: the
-// heartbeat stays on and an idle or slow session is never dropped; Q33). This
+// Since 2.31.5 the shipped manifest default is 0 (disables the wrapper's
+// HeartbeatMiddleware completely because send_ping() runs every 3 s and closes
+// the browser on any exception/hiccup; positive values remain opt-in). This
 // suite pins:
-//   - the setting in both manifests (number, default 99999999, honest help) and
+//   - the setting in both manifests (number, default 0, honest help) and
 //     its environment mapping;
 //   - the shared helper's precedence and validation (its default stays 0);
 //   - the camoufox launcher's child environment: 0 by default, a positive
@@ -289,7 +290,7 @@ function pingReport(payloadValue: Record<string, unknown>): Record<string, unkno
 describe('ping_timeout_ms in the shipped manifests', () => {
   const manifests = ['cloakbrowser', 'camoufox'] as const;
 
-  it('declares a numeric deadline with 99999999 as the shipped default and honest help', () => {
+  it('declares a numeric deadline with 0 as the shipped default and honest help', () => {
     for (const name of manifests) {
       const plugin = JSON.parse(
         readFileSync(path.join(repoRoot, 'plugins', name, '.claude-plugin', 'plugin.json'), 'utf8'),
@@ -302,15 +303,14 @@ describe('ping_timeout_ms in the shipped manifests', () => {
       const setting = plugin.userConfig.ping_timeout_ms;
       expect(setting, `${name} declares ping_timeout_ms`).toBeDefined();
       expect(setting.type).toBe('number');
-      expect(setting.default).toBe(99999999);
+      expect(setting.default).toBe(0);
       expect(Object.hasOwn(setting, 'options')).toBe(false);
       const description = setting.description ?? '';
       expect(description).toContain('camoufox');
       expect(description).toContain('3 s');
       expect(description).toContain('5 s');
       expect(description).toContain('0');
-      expect(description).toContain('99999999');
-      expect(description).toContain('Default: 99999999');
+      expect(description).toContain('Default: 0');
       expect(description).toContain('positive value re-enables');
       expect(description).toContain('PLAYWRIGHT_MCP_PING_TIMEOUT_MS');
       expect(description.toLowerCase()).toContain('non-negative integer');

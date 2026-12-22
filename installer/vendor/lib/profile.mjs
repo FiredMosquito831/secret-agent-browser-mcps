@@ -52,6 +52,7 @@ import {
 } from 'node:fs';
 import path from 'node:path';
 import { normalizeHarnessId } from './settings-precedence.mjs';
+import { defaultProcessInfoBatch, isNodeProcessName } from './reap.mjs';
 
 export const ACCOUNT_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 export const ACCOUNT_NAME_MAX = 64;
@@ -833,19 +834,53 @@ export function readSessionOwner(copyDir) {
   };
 }
 
+// Decide whether a live PID without a live engine lock still represents a
+// broker/node session-copy owner on Windows. Recycled PIDs belonging to
+// unrelated non-node processes (for example chrome.exe or svchost.exe) return
+// false so stale crash copies classify as leftover. Unknown/failed probes and
+// live node/broker processes fail closed (true -> active).
+function isSessionCopyPidOwner(pid, { selfPid, platform, lookup }) {
+  if (pid === selfPid || platform !== 'win32') {
+    return true;
+  }
+  const info = lookup(pid);
+  if (info === null || typeof info !== 'object') {
+    return true;
+  }
+  const cmd = typeof info.commandLine === 'string' ? info.commandLine.trim().toLowerCase() : '';
+  if (cmd.includes('broker')) {
+    return true;
+  }
+  const isNode = isNodeProcessName(info.name);
+  if (isNode === false) {
+    return false;
+  }
+  return true;
+}
+
 // List the session copies of one engine without creating, moving or deleting
 // anything. A copy is:
 //   current   the copy this broker started (currentDir), never prunable here
 //   active    a live process still owns it: the broker's session-owner marker,
 //             its bridge lock or the engine's own lock proves a live holder (an
-//             orphaned browser after a broker crash)
+//             orphaned browser after a broker crash). On Windows, when no
+//             engine lock is live and a marker/bridge PID is not this process,
+//             a recycled PID owned by a non-node/non-broker process does not
+//             keep the copy active.
 //   leftover  no live holder; safe for the explicit prune command to remove
 // The engine lock descriptor is the manifest's profileLock (Chromium lockfile,
 // Firefox parent.lock), or null for an engine that declares none.
 export function listSessionCopies(
   engineId,
   dataDir,
-  { engineLockDescriptor = null, currentDir = null } = {},
+  {
+    engineLockDescriptor = null,
+    currentDir = null,
+    platform = process.platform,
+    selfPid = process.pid,
+    isAlive = (pid) => processLiveness(pid) === 'live',
+    processInfo = null,
+  } = {},
 ) {
   const root = sessionRootDir(engineId, dataDir);
   let entries;
@@ -862,7 +897,8 @@ export function listSessionCopies(
     };
   }
   const resolvedCurrent = nonEmptyString(currentDir) ? path.resolve(currentDir) : null;
-  const copies = [];
+  const rows = [];
+  const candidatePids = [];
   for (const entry of entries) {
     if (!entry.isDirectory()) {
       continue;
@@ -877,13 +913,56 @@ export function listSessionCopies(
       engineLockDescriptor === null ? null : readEngineProfileLock(copyDir, engineLockDescriptor);
     const engineLive = engineLock !== null && engineLock.state === 'live';
     const owner = readSessionOwner(copyDir);
-    const ownerLive = owner !== null && processLiveness(owner.pid) === 'live';
-    const state =
-      resolvedCurrent !== null && path.resolve(copyDir) === resolvedCurrent
-        ? 'current'
-        : ownerLive || bridgeLock.state === 'live' || engineLive
-          ? 'active'
-          : 'leftover';
+    const ownerRawLive = owner !== null && isAlive(owner.pid);
+    const bridgeRawLive = bridgeLock.state === 'live' && bridgeLock.owner?.pid !== undefined;
+    const isCurrent = resolvedCurrent !== null && path.resolve(copyDir) === resolvedCurrent;
+    if (platform === 'win32' && !isCurrent && !engineLive) {
+      if (ownerRawLive && owner.pid !== selfPid) {
+        candidatePids.push(owner.pid);
+      }
+      if (bridgeRawLive && bridgeLock.owner.pid !== selfPid) {
+        candidatePids.push(bridgeLock.owner.pid);
+      }
+    }
+    rows.push({
+      parsed,
+      copyDir,
+      bridgeLock,
+      engineLock,
+      engineLive,
+      owner,
+      ownerRawLive,
+      bridgeRawLive,
+      isCurrent,
+    });
+  }
+  let lookup = () => null;
+  if (platform === 'win32' && candidatePids.length > 0) {
+    if (typeof processInfo === 'function') {
+      lookup = (pid) => processInfo(pid);
+    } else {
+      const batch = defaultProcessInfoBatch(candidatePids);
+      lookup = (pid) => batch.get(pid) ?? null;
+    }
+  }
+  const copies = [];
+  for (const {
+    parsed,
+    copyDir,
+    bridgeLock,
+    engineLock,
+    engineLive,
+    owner,
+    ownerRawLive,
+    bridgeRawLive,
+    isCurrent,
+  } of rows) {
+    const ownerLive =
+      ownerRawLive && (engineLive || isSessionCopyPidOwner(owner.pid, { selfPid, platform, lookup }));
+    const bridgeLive =
+      bridgeRawLive &&
+      (engineLive || isSessionCopyPidOwner(bridgeLock.owner.pid, { selfPid, platform, lookup }));
+    const state = isCurrent ? 'current' : ownerLive || bridgeLive || engineLive ? 'active' : 'leftover';
     copies.push({
       name: parsed.name,
       path: copyDir,
@@ -910,9 +989,24 @@ export function listSessionCopies(
 export function pruneSessionCopies(
   engineId,
   dataDir,
-  { engineLockDescriptor = null, currentDir = null, dryRun = false } = {},
+  {
+    engineLockDescriptor = null,
+    currentDir = null,
+    dryRun = false,
+    platform = process.platform,
+    selfPid = process.pid,
+    isAlive = (pid) => processLiveness(pid) === 'live',
+    processInfo = null,
+  } = {},
 ) {
-  const listed = listSessionCopies(engineId, dataDir, { engineLockDescriptor, currentDir });
+  const listed = listSessionCopies(engineId, dataDir, {
+    engineLockDescriptor,
+    currentDir,
+    platform,
+    selfPid,
+    isAlive,
+    processInfo,
+  });
   const removed = [];
   const kept = [];
   const failed = [];

@@ -116,6 +116,7 @@ const CLOAKBROWSER_SETTINGS = [
 
 const CAMOUFOX_SETTINGS = [
   'headless',
+  'humanize',
   'tool_profile',
   'tools_vision',
   'tools_pdf',
@@ -243,7 +244,6 @@ describe('marketplace integrity', () => {
       'browser_engine',
       'licence_key',
       'engine_version',
-      'humanize',
       'human_preset',
       'release_channel',
       'geoip_proxy_match',
@@ -263,7 +263,7 @@ describe('marketplace integrity', () => {
       const plugin = readPlugin(name);
       expect(plugin.userConfig.password_manager.default, `${name} password_manager`).toBe(true);
       expect(plugin.userConfig.tool_profile.default, `${name} tool_profile`).toBe('full');
-      expect(plugin.userConfig.ping_timeout_ms.default, `${name} ping_timeout_ms`).toBe(99999999);
+      expect(plugin.userConfig.ping_timeout_ms.default, `${name} ping_timeout_ms`).toBe(0);
       expect(plugin.userConfig.profile_isolation.default, `${name} profile_isolation`).toBe('shared');
       expect(plugin.userConfig.on_locked.default, `${name} on_locked`).toBe('copy');
       expect(plugin.userConfig.copy_contents.default, `${name} copy_contents`).toBe('identity');

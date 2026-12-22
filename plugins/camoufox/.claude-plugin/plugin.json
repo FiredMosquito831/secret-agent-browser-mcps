@@ -1,7 +1,7 @@
 {
   "name": "camoufox",
   "displayName": "Camoufox",
-  "version": "2.31.4",
+  "version": "2.31.5",
   "description": "Camoufox stealth Firefox through the Playwright MCP tool contract. Adapted from swimmwatch/cloakbrowser-mcp (MIT); this repository adds a complete, proper stealth implementation for agentic harnesses and tasks. Provisions a pinned uv, a managed Python and the engine venv automatically; the pinned Camoufox browser build downloads on first use and runs through a plugin-owned overlay that restores the stock search engines (Google by default). Portable profile by default; no CDP.",
   "author": {
     "name": "FiredMosquito831"
@@ -115,8 +115,8 @@
     "ping_timeout_ms": {
       "type": "number",
       "title": "Server heartbeat timeout",
-      "description": "How long the camoufox engine's backend waits for an answer to its own heartbeat\nping before it closes the browser and ends the session, in milliseconds.\n\nDefault: 99999999\n\nNotes:\n  - 99999999 is a high deadline (about 27.8 hours): the heartbeat is enabled and\n    an idle or slow session is never dropped for a late answer; 0 disables the\n    wrapper's heartbeat entirely.\n  - The backend pings every 3 s and closes the browser when an answer is more than\n    5 s late; one late answer (a stalled Claude Code event loop, a busy machine,\n    sleep or resume) was enough to lose the browser, and a dead client is still\n    detected through the MCP pipe itself.\n  - A positive value re-enables the heartbeat with that deadline, so a client that\n    does not answer within it still loses the browser and the session.\n  - A non-negative integer; anything else is ignored with one log line and the\n    heartbeat stays disabled.\n  - Other engines send no server heartbeat and ignore this setting;\n    browser_capabilities and browser_engine_status report pingTimeoutMs,\n    pingTimeoutSource and heartbeatEnabled.\n  - An explicit PLAYWRIGHT_MCP_PING_TIMEOUT_MS in the environment wins over this\n    setting.",
-      "default": 99999999
+      "description": "How long the camoufox engine's backend waits for an answer to its own heartbeat\nping before it closes the browser and ends the session, in milliseconds.\n\nDefault: 0\n\nNotes:\n  - 0 disables the wrapper's heartbeat middleware entirely so a transient ping\n    error or hiccup cannot close an open browser; a dead client is still detected\n    through the MCP pipe itself.\n  - When enabled (> 0), the backend pings every 3 s and closes the browser on any\n    ping failure or when an answer is more than 5 s late (a stalled event loop,\n    a busy machine, sleep or resume).\n  - A positive value re-enables the heartbeat with that deadline, so a client that\n    does not answer within it (or errors on a ping) still loses the browser.\n  - A non-negative integer; anything else is ignored with one log line and the\n    heartbeat stays disabled.\n  - Other engines send no server heartbeat and ignore this setting;\n    browser_capabilities and browser_engine_status report pingTimeoutMs,\n    pingTimeoutSource and heartbeatEnabled.\n  - An explicit PLAYWRIGHT_MCP_PING_TIMEOUT_MS in the environment wins over this\n    setting.",
+      "default": 0
     },
     "password_manager": {
       "type": "boolean",

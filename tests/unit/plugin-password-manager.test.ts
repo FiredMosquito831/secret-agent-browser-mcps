@@ -467,7 +467,7 @@ describe('password_manager in the shipped manifests', () => {
         version: string;
         userConfig: Record<string, { type?: string; default?: unknown; description?: string }>;
       };
-      expect(plugin.version).toBe('2.31.4');
+      expect(plugin.version).toBe('2.31.5');
       const setting = plugin.userConfig.password_manager;
       expect(setting, `${name} declares password_manager`).toBeDefined();
       expect(setting.type).toBe('boolean');
@@ -550,7 +550,7 @@ describe('password_manager in the shipped manifests', () => {
       expect(readme).toContain('search.json.mozlz4');
     }
     expect(readFileSync(path.join(universalDir, 'README.md'), 'utf8')).toContain('native-unavailable');
-    expect(readFileSync(path.join(camoufoxDir, 'README.md'), 'utf8')).toContain('**2.31.4**');
+    expect(readFileSync(path.join(camoufoxDir, 'README.md'), 'utf8')).toContain('**2.31.5**');
   });
 });
 
@@ -2838,6 +2838,33 @@ describe('the broker report', () => {
     expect(report(await payload(session, 'browser_engine_status'))).toEqual(report(capabilities));
     expect(initialized.result?.instructions ?? '').toContain('plugin-owned Camoufox build overlay');
     expect(initialized.result?.instructions ?? '').toContain('treat them as secrets');
+  });
+
+  it('inspects pendingCopy.baseDir for passwordManagerStore before a lazy copy dir exists', async () => {
+    const root = tempRoot('password-pending-copy-store-');
+    const plugin = createStubPlugin(root);
+    const dataDir = path.join(root, 'data');
+    const baseProfile = path.join(dataDir, 'profiles', 'camoufox', 'default');
+    mkdirSync(baseProfile, { recursive: true });
+    writeFileSync(path.join(baseProfile, 'logins.db'), 'not a database');
+    // Hold the base profile's bridge lock with our live PID so on_locked=copy defers a lazy copy.
+    writeFileSync(
+      path.join(baseProfile, '.cloakbrowser-mcp-profile.lock'),
+      JSON.stringify({ pid: process.pid, createdAt: '2026-01-01T00:00:00.000Z', userDataDir: baseProfile }),
+    );
+    const session = startBroker({
+      pluginDir: plugin,
+      dataDir,
+      engine: 'camoufox',
+      env: {
+        STEALTH_PASSWORD_MANAGER: 'true',
+        STEALTH_ON_LOCKED: 'copy',
+        STEALTH_PROFILE_LIFETIME: 'browser',
+      },
+    });
+    await initialize(session);
+    const status = await payload(session, 'browser_engine_status');
+    expect(status.passwordManagerStore).toBe('firefox-logins-db-present');
   });
 
   it('reports a missing or modified overlay as blocked', async () => {
