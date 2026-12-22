@@ -20,9 +20,12 @@ import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 
 // The operator knob for L5. No userConfig key exists for it (Q20 decision: an
-// operator env constant with a documented default). 0 disables the reaper.
+// operator env constant with a documented default). 0 (the default since
+// 2.31.5) disables the reaper so an open browser is never killed while the user
+// browses manually; set STEALTH_BACKEND_IDLE_MS=<ms> as an explicit opt-in for
+// headless/server operators.
 export const BACKEND_IDLE_ENV = 'STEALTH_BACKEND_IDLE_MS';
-export const BACKEND_IDLE_DEFAULT_MS = 15 * 60 * 1000;
+export const BACKEND_IDLE_DEFAULT_MS = 0;
 
 // Operator switch for the Windows job guard (L1). Enabled by default; 0, off,
 // false or no turns it off, leaving the broker/launcher tree kills (L2/L3) and
@@ -1050,7 +1053,7 @@ function normalizeProcessRow(parsed) {
   };
 }
 
-function defaultProcessInfoBatch(pids) {
+export function defaultProcessInfoBatch(pids) {
   const unique = [...new Set(pids.filter((p) => Number.isInteger(p) && p > 0))];
   const map = new Map();
   if (unique.length === 0) {

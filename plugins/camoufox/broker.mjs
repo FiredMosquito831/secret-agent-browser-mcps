@@ -2388,7 +2388,17 @@ function browserProfileDir() {
   if (state.engine === null || state.engine.profileLock === undefined) {
     return null;
   }
-  return currentProfileDir();
+  const resolved = currentProfileDir();
+  if (resolved !== null) {
+    return resolved;
+  }
+  // When an explicit profile_dir (PLAYWRIGHT_MCP_USER_DATA_DIR) is set,
+  // state.profile.dir stays null because the broker does not re-inject it;
+  // fall back to profileResolution.profileDir so engine-lock probing and
+  // scheduleRetireOnClose re-checks actually inspect the live lock file.
+  return state.profile.source === 'profile_dir' && nonEmptyString(profileResolution.profileDir)
+    ? profileResolution.profileDir
+    : null;
 }
 
 function probeBrowser() {
@@ -2453,6 +2463,15 @@ function scheduleRetireOnClose(source) {
     }
     const child = state.child;
     if (child.exitCode !== null || child.signalCode !== null) {
+      return;
+    }
+    const reprobe = probeBrowser();
+    if (reprobe !== null && reprobe.live) {
+      state.browser.open = true;
+      state.browser.source = 'engine-lock';
+      state.browser.changedAt = Date.now();
+      startBrowserWatch();
+      log(`browser-close retire cancelled: engine lock is live again (${reprobe.lock.path})`);
       return;
     }
     state.backend.retiredForClose = true;
@@ -2920,7 +2939,23 @@ function passwordStoreState() {
     return 'missing';
   }
   const dir = identityProfileDirForStart();
-  return dir !== null && hasFirefoxLoginStore(dir) ? 'firefox-logins-db-present' : 'missing';
+  if (dir !== null && hasFirefoxLoginStore(dir)) {
+    return 'firefox-logins-db-present';
+  }
+  // Under a lazy copy (on_locked=copy or profile_isolation=copy/copy-keep) the
+  // sessionDir does not exist yet before the first browser action; inspect
+  // baseDir so browser_engine_status does not falsely report "missing".
+  const activePending = state.profile.pendingCopy ?? pendingCopy;
+  if (
+    dir !== null &&
+    !existsSync(dir) &&
+    activePending !== null &&
+    nonEmptyString(activePending.baseDir) &&
+    isRealDirectory(activePending.baseDir)
+  ) {
+    return hasFirefoxLoginStore(activePending.baseDir) ? 'firefox-logins-db-present' : 'missing';
+  }
+  return 'missing';
 }
 
 const PASSWORD_MANAGER_BLOCKED_NOTES = Object.freeze({

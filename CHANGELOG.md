@@ -8,6 +8,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Browser auto-closes and recycled-PID `sessionCopies` classification (plugins **2.31.5**, installer **1.5.5**):
+  - `ping_timeout_ms` default changed from `99999999` to `0` in both plugin manifests, disabling `camoufox-playwright-mcp`'s `HeartbeatMiddleware` completely by default (positive values remain opt-in). Previously `send_ping()` ran every 3 s and called `_close_dead_session()` on any exception/hiccup even with a high timeout.
+  - `BACKEND_IDLE_DEFAULT_MS` changed from `15 * 60 * 1000` (900 000 ms) to `0` in `shared/core/lib/reap.mjs`, disabling the Windows idle reaper by default so open browser windows are never hard-killed via `taskkill /T /F` during manual browsing (`STEALTH_BACKEND_IDLE_MS=<ms>` remains opt-in).
+  - `scheduleRetireOnClose` in `shared/core/broker.mjs` re-probes the engine lock inside its `setTimeout` callback right before retiring; if the lock is live again, it re-latches `browser.open = true`, restarts the watcher, logs cancellation, and skips retirement.
+  - `listSessionCopies` in `shared/core/lib/profile.mjs` batches Windows `Win32_Process` lookups (reusing `defaultProcessInfoBatch` / `isNodeProcessName` from `lib/reap.mjs`) only for live non-`selfPid` marker/bridge PIDs with no live engine lock, classifying recycled non-node/non-broker PIDs as `leftover` while failing closed (`active`) on unknown probes.
+  - `passwordStoreState()` in `shared/core/broker.mjs` inspects `pendingCopy.baseDir` when a lazy copy's `sessionDir` does not exist yet so `browser_engine_status` does not falsely report `missing`.
+
 - Windows Camoufox headed launch hang with session restore / home page (plugins **2.30.0**, installer **1.3.0**): `camoufox_entry.py` now injects `-no-launcher` into `browser.launchOptions.args` on Windows (`apply_windows_no_launcher`), bypassing Firefox's per-path Windows Launcher Process without changing the registry or `browser.startup.page`. Previously, any executable path whose registry key had the Launcher Process enabled (including `camoufox-overlay` and other builds) double-loaded Juggler's `SimpleChannel.js` (`SyntaxError: redeclaration of let SimpleChannel` / `TypeError: this.transport.sendMessage is not a function`), hanging `launch_persistent_context` forever while leaving the window unusable by MCP.
 - Camoufox login capture and session copy preservation: added `signon.formlessCapture.enabled: true` to `PASSWORD_PREFS` / `PASSWORD_MANAGER_PREFS` (so multi-step/SPA login forms can be captured when `password_manager` is on), and added `sessionstore.jsonlz4` to `identityCopy.keep` in `engines/camoufox.json`.
 

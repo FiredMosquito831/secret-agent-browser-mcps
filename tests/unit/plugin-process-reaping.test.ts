@@ -185,16 +185,16 @@ async function pollUntil(predicate: () => boolean, timeoutMs = 8000, everyMs = 5
 // --- pure helpers ----------------------------------------------------------
 
 describe('L5 idle resolution (STEALTH_BACKEND_IDLE_MS)', () => {
-  it('defaults to 15 minutes and accepts 0 as disabled', () => {
+  it('defaults to 0 (disabled) and accepts a positive ms opt-in', () => {
     expect(reap.BACKEND_IDLE_ENV).toBe('STEALTH_BACKEND_IDLE_MS');
-    expect(reap.BACKEND_IDLE_DEFAULT_MS).toBe(15 * 60 * 1000);
+    expect(reap.BACKEND_IDLE_DEFAULT_MS).toBe(0);
     expect(reap.resolveBackendIdleMs({})).toEqual({
-      ms: 900000,
+      ms: 0,
       source: 'default',
       note: null,
     });
     expect(reap.resolveBackendIdleMs({ STEALTH_BACKEND_IDLE_MS: '' })).toMatchObject({
-      ms: 900000,
+      ms: 0,
       source: 'default',
     });
     expect(reap.resolveBackendIdleMs({ STEALTH_BACKEND_IDLE_MS: '0' })).toEqual({
@@ -215,7 +215,7 @@ describe('L5 idle resolution (STEALTH_BACKEND_IDLE_MS)', () => {
       const resolved = reap.resolveBackendIdleMs({ STEALTH_BACKEND_IDLE_MS: bad }, (message) =>
         notes.push(message),
       );
-      expect(resolved.ms).toBe(900000);
+      expect(resolved.ms).toBe(0);
       expect(resolved.source).toBe('default');
       expect(notes.length).toBe(1);
       expect(notes[0]).toContain('STEALTH_BACKEND_IDLE_MS');
