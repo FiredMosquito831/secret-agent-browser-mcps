@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import {
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -105,7 +106,12 @@ function createStubPlugin(root: string): string {
   return pluginDir;
 }
 
-function startBroker(pluginDir: string, dataDir: string, profileDir: string): BrokerSession {
+function startBroker(
+  pluginDir: string,
+  dataDir: string,
+  profileDir: string,
+  extraEnv: Record<string, string> = {},
+): BrokerSession {
   const child = spawn(process.execPath, [path.join(pluginDir, 'broker.mjs')], {
     cwd: dataDir,
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -116,6 +122,7 @@ function startBroker(pluginDir: string, dataDir: string, profileDir: string): Br
       STEALTH_PROCESS_JOB: '0',
       PLAYWRIGHT_MCP_USER_DATA_DIR: profileDir,
       STEALTH_PROFILE_ISOLATION: 'shared',
+      ...extraEnv,
     },
   });
   let stderrText = '';
@@ -214,4 +221,147 @@ describe('scheduleRetireOnClose lock re-check (2.31.5)', () => {
       }
     },
   );
+});
+
+describe('disposable copy self-deletion on close (2.31.6)', () => {
+  it('defers disposable copy deletion until after retiring launcher exits', async () => {
+    const root = tempRoot('retire-copy-del-');
+    const dataDir = path.join(root, 'data');
+    const profileDir = path.join(root, 'profile');
+    mkdirSync(dataDir, { recursive: true });
+    mkdirSync(profileDir, { recursive: true });
+    writeFileSync(path.join(profileDir, 'cookies.sqlite'), 'cookie-bytes');
+    const pluginDir = createStubPlugin(root);
+    const session = startBroker(pluginDir, dataDir, profileDir, {
+      STEALTH_PROFILE_ISOLATION: 'copy',
+      STEALTH_PROFILE_LIFETIME: 'browser',
+      STEALTH_COPY_CONTENTS: 'identity',
+    });
+
+    await session.request('initialize', {
+      protocolVersion: '2025-06-18',
+      capabilities: {},
+      clientInfo: { name: 'test', version: '0.0.0' },
+    });
+    await session.request('tools/list', {});
+    // Trigger lazy copy + backend spawn.
+    const nav = await session.request('tools/call', { name: 'browser_navigate', arguments: {} });
+    expect(nav.error).toBeUndefined();
+
+    const statusBefore = (
+      await session.request('tools/call', { name: 'browser_engine_status', arguments: {} })
+    ).result?.structuredContent;
+    const sessionDir = (statusBefore?.profileCopy as { sessionDir?: string })?.sessionDir;
+    expect(typeof sessionDir).toBe('string');
+    expect(existsSync(sessionDir!)).toBe(true);
+
+    // Close browser: deletion MUST be deferred while the launcher is still alive!
+    const closeRes = await session.request('tools/call', { name: 'browser_close', arguments: {} });
+    expect(closeRes.error).toBeUndefined();
+    expect(existsSync(sessionDir!)).toBe(true);
+    expect(session.stderr()).not.toContain('discarded session copy');
+
+    // Wait past the 2000 ms retire delay + exit.
+    await new Promise((resolve) => setTimeout(resolve, 3200));
+    expect(session.stderr()).toContain('retiring launcher');
+    expect(session.stderr()).toContain('discarded session copy');
+    expect(existsSync(sessionDir!)).toBe(false);
+    // Base profile must stay intact.
+    expect(existsSync(path.join(profileDir, 'cookies.sqlite'))).toBe(true);
+  });
+
+  it.skipIf(process.platform !== 'win32')(
+    'cancels disposable copy deletion when engine lock returns live before retire',
+    async (t) => {
+      const root = tempRoot('retire-copy-cancel-');
+      const dataDir = path.join(root, 'data');
+      const profileDir = path.join(root, 'profile');
+      mkdirSync(dataDir, { recursive: true });
+      mkdirSync(profileDir, { recursive: true });
+      writeFileSync(path.join(profileDir, 'cookies.sqlite'), 'cookie-bytes');
+      const pluginDir = createStubPlugin(root);
+      const session = startBroker(pluginDir, dataDir, profileDir, {
+        STEALTH_PROFILE_ISOLATION: 'copy',
+        STEALTH_PROFILE_LIFETIME: 'browser',
+        STEALTH_COPY_CONTENTS: 'identity',
+      });
+
+      await session.request('initialize', {
+        protocolVersion: '2025-06-18',
+        capabilities: {},
+        clientInfo: { name: 'test', version: '0.0.0' },
+      });
+      await session.request('tools/list', {});
+      await session.request('tools/call', { name: 'browser_navigate', arguments: {} });
+
+      const statusBefore = (
+        await session.request('tools/call', { name: 'browser_engine_status', arguments: {} })
+      ).result?.structuredContent;
+      const sessionDir = (statusBefore?.profileCopy as { sessionDir?: string })?.sessionDir;
+      expect(existsSync(sessionDir!)).toBe(true);
+
+      await session.request('tools/call', { name: 'browser_close', arguments: {} });
+      const lockFile = path.join(sessionDir!, 'parent.lock');
+      writeFileSync(lockFile, '');
+      const holder = await holdEngineLock(t, {
+        file: lockFile,
+        profileDir: sessionDir!,
+        descriptor: manifestProfileLock('camoufox'),
+      });
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 2600));
+        expect(session.stderr()).toContain('browser-close retire cancelled: engine lock is live again');
+        expect(session.stderr()).not.toContain('discarded session copy');
+        expect(existsSync(sessionDir!)).toBe(true);
+      } finally {
+        await holder.stop();
+      }
+    },
+  );
+
+  it('never defers/discards session or copy-keep copies on browser_close', async () => {
+    for (const isolation of ['session', 'copy-keep']) {
+      const root = tempRoot(`retire-skip-${isolation}-`);
+      const dataDir = path.join(root, 'data');
+      const profileDir = path.join(root, 'profile');
+      mkdirSync(dataDir, { recursive: true });
+      mkdirSync(profileDir, { recursive: true });
+      writeFileSync(path.join(profileDir, 'cookies.sqlite'), 'cookie-bytes');
+      const pluginDir = createStubPlugin(root);
+      const session = startBroker(pluginDir, dataDir, profileDir, {
+        STEALTH_PROFILE_ISOLATION: isolation,
+        STEALTH_PROFILE_LIFETIME: 'browser',
+        ...(isolation === 'copy-keep'
+          ? { PLAYWRIGHT_MCP_USER_DATA_DIR: path.join(dataDir, 'profiles', 'camoufox', 'default') }
+          : {}),
+      });
+      if (isolation === 'copy-keep') {
+        mkdirSync(path.join(dataDir, 'profiles', 'camoufox', 'default'), { recursive: true });
+        writeFileSync(
+          path.join(dataDir, 'profiles', 'camoufox', 'default', 'cookies.sqlite'),
+          'cookie-bytes',
+        );
+      }
+
+      await session.request('initialize', {
+        protocolVersion: '2025-06-18',
+        capabilities: {},
+        clientInfo: { name: 'test', version: '0.0.0' },
+      });
+      await session.request('tools/list', {});
+      await session.request('tools/call', { name: 'browser_navigate', arguments: {} });
+      const statusBefore = (
+        await session.request('tools/call', { name: 'browser_engine_status', arguments: {} })
+      ).result?.structuredContent;
+      const sessionDir = (statusBefore?.profileCopy as { sessionDir?: string })?.sessionDir;
+      expect(existsSync(sessionDir!)).toBe(true);
+
+      await session.request('tools/call', { name: 'browser_close', arguments: {} });
+      await new Promise((resolve) => setTimeout(resolve, 2600));
+      expect(session.stderr()).not.toContain('retiring launcher');
+      expect(session.stderr()).not.toContain('discarded session copy');
+      expect(existsSync(sessionDir!)).toBe(true);
+      await session.close();
+    }
+  });
 });

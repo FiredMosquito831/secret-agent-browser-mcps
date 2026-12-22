@@ -32,6 +32,7 @@
 // therefore never appear. The default-profile pointer is validated with the same
 // rule before it is joined or applied.
 import { createHash } from 'node:crypto';
+import { copyFile as copyFileAsync, mkdir as mkdirAsync } from 'node:fs/promises';
 import {
   closeSync,
   copyFileSync,
@@ -2796,8 +2797,12 @@ export function excludedNameList(excludedNames) {
 // Walk the source once. The returned plan is the dry-run listing and the exact
 // list of directories and files the copy executes, so a caller never counts one
 // tree and copies another. `engineLockFile` is the manifest-declared lock file of
-// the engine being copied; it is excluded like the bridge lock.
-export function planCopy(sourceDir, { engineLockFile = null } = {}) {
+// the engine being copied; it is excluded like the bridge lock. When
+// `identityKeep` is a non-empty array of identityCopy.keep patterns, directories
+// that cannot contain any matching file (or SQLite -wal companion) are not
+// recursed into, and non-matching files skip statSync; passing null (the
+// default) keeps the full walk byte-identical.
+export function planCopy(sourceDir, { engineLockFile = null, identityKeep = null } = {}) {
   const plan = {
     directories: [],
     files: [],
@@ -2807,6 +2812,9 @@ export function planCopy(sourceDir, { engineLockFile = null } = {}) {
     skipped: { symlinks: 0, other: 0 },
     bytes: 0,
   };
+  const compiledIdentity =
+    Array.isArray(identityKeep) && identityKeep.length > 0 ? compileIdentityPatterns(identityKeep) : null;
+  const dirStack = [];
 
   function readDirectory(directory) {
     try {
@@ -2819,7 +2827,10 @@ export function planCopy(sourceDir, { engineLockFile = null } = {}) {
     }
   }
 
-  function addFile(absolute, relative, stats) {
+  function addFile(absolute, relative, normalizedRelative, stats) {
+    if (compiledIdentity !== null && !identityFileOrCompanionMatches(normalizedRelative, compiledIdentity)) {
+      return;
+    }
     let size;
     try {
       size = statSync(absolute).size;
@@ -2837,10 +2848,11 @@ export function planCopy(sourceDir, { engineLockFile = null } = {}) {
     }
   }
 
-  function walk(directory, relative, stats) {
+  function walk(directory, relative, normalizedRelative, stats) {
     plan.directories.push(relative);
     for (const entry of readDirectory(directory)) {
       const childRelative = path.join(relative, entry.name);
+      const childNormalized = `${normalizedRelative}/${entry.name}`;
       const childAbsolute = path.join(directory, entry.name);
       const isDirectory = entry.isDirectory();
       const rule = exclusionRule(entry.name, isDirectory, engineLockFile);
@@ -2849,9 +2861,18 @@ export function planCopy(sourceDir, { engineLockFile = null } = {}) {
         continue;
       }
       if (isDirectory) {
-        walk(childAbsolute, childRelative, stats);
+        if (compiledIdentity !== null) {
+          dirStack.push(entry.name.toLowerCase());
+          const couldMatch = canContainIdentityDescendant(dirStack, compiledIdentity);
+          if (couldMatch) {
+            walk(childAbsolute, childRelative, childNormalized, stats);
+          }
+          dirStack.pop();
+        } else {
+          walk(childAbsolute, childRelative, childNormalized, stats);
+        }
       } else if (entry.isFile()) {
-        addFile(childAbsolute, childRelative, stats);
+        addFile(childAbsolute, childRelative, childNormalized, stats);
       } else if (entry.isSymbolicLink()) {
         plan.skipped.symlinks += 1;
       } else {
@@ -2877,9 +2898,18 @@ export function planCopy(sourceDir, { engineLockFile = null } = {}) {
       continue;
     }
     if (isDirectory) {
-      walk(path.join(sourceDir, entry.name), entry.name, stats);
+      if (compiledIdentity !== null) {
+        dirStack.push(entry.name.toLowerCase());
+        const couldMatch = canContainIdentityDescendant(dirStack, compiledIdentity);
+        if (couldMatch) {
+          walk(path.join(sourceDir, entry.name), entry.name, entry.name, stats);
+        }
+        dirStack.pop();
+      } else {
+        walk(path.join(sourceDir, entry.name), entry.name, entry.name, stats);
+      }
     } else if (entry.isFile()) {
-      addFile(path.join(sourceDir, entry.name), entry.name, stats);
+      addFile(path.join(sourceDir, entry.name), entry.name, entry.name, stats);
     } else if (entry.isSymbolicLink()) {
       plan.skipped.symlinks += 1;
     } else {
@@ -2926,6 +2956,10 @@ function sleepMs(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
+function sleepAsync(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export function copyFileWithRetry(source, target) {
   let lastError = null;
   for (let attempt = 1; attempt <= COPY_RETRY_ATTEMPTS; attempt += 1) {
@@ -2938,6 +2972,23 @@ export function copyFileWithRetry(source, target) {
         throw error;
       }
       sleepMs(COPY_RETRY_BACKOFF_MS[attempt - 1]);
+    }
+  }
+  throw lastError;
+}
+
+export async function copyFileAsyncWithRetry(source, target) {
+  let lastError = null;
+  for (let attempt = 1; attempt <= COPY_RETRY_ATTEMPTS; attempt += 1) {
+    try {
+      await copyFileAsync(source, target);
+      return { attempts: attempt, error: null };
+    } catch (error) {
+      lastError = error;
+      if (!COPY_RETRY_CODES.has(error?.code) || attempt === COPY_RETRY_ATTEMPTS) {
+        throw error;
+      }
+      await sleepAsync(COPY_RETRY_BACKOFF_MS[attempt - 1]);
     }
   }
   throw lastError;
@@ -2976,6 +3027,25 @@ function cleanupCreated(targetDir, targetCreated, createdParentRoot) {
   return failures;
 }
 
+function wrapCopyError(error, targetDir, targetCreated, createdParentRoot) {
+  const cleanupFailures = cleanupCreated(targetDir, targetCreated, createdParentRoot);
+  let cleanupNote;
+  if (cleanupFailures.length > 0) {
+    cleanupNote = ` The partial destination could not be fully removed: ${cleanupFailures.join('; ')}`;
+  } else if (error instanceof ProfileCopyError && error.code === 'destination-exists') {
+    cleanupNote = '';
+  } else {
+    cleanupNote = ' The partial destination was removed.';
+  }
+  if (error instanceof ProfileCopyError) {
+    return new ProfileCopyError(error.code, `${error.message}${cleanupNote}`);
+  }
+  return new ProfileCopyError(
+    'copy-failed',
+    `Copying the profile failed: ${redactSecrets(error?.message ?? String(error))}.${cleanupNote}`,
+  );
+}
+
 /**
  * Create the destination and copy the planned entries. Exported so the failure
  * path can be exercised with a plan whose source file is gone: the destination
@@ -3012,22 +3082,124 @@ export function copyPlanToTarget(plan, targetDir, { targetName = path.basename(t
       copyFileWithRetry(file.source, path.join(targetDir, file.relative));
     }
   } catch (error) {
-    const cleanupFailures = cleanupCreated(targetDir, targetCreated, createdParentRoot);
-    let cleanupNote;
-    if (cleanupFailures.length > 0) {
-      cleanupNote = ` The partial destination could not be fully removed: ${cleanupFailures.join('; ')}`;
-    } else if (error instanceof ProfileCopyError && error.code === 'destination-exists') {
-      cleanupNote = '';
-    } else {
-      cleanupNote = ' The partial destination was removed.';
+    throw wrapCopyError(error, targetDir, targetCreated, createdParentRoot);
+  }
+}
+
+export const DEFAULT_COPY_CONCURRENCY = 16;
+
+// Async parallel variant of copyPlanToTarget using fs/promises copyFile with
+// bounded concurrency (default 16 — NTFS/Defender saturates around 32). Keeps
+// the event loop responsive, refuses an existing destination untouched, and
+// removes only what this run created on failure.
+export async function copyPlanToTargetAsync(
+  plan,
+  targetDir,
+  { targetName = path.basename(targetDir), concurrency = DEFAULT_COPY_CONCURRENCY } = {},
+) {
+  const createdParentRoot = firstMissingAncestor(targetDir);
+  let targetCreated = false;
+  try {
+    await mkdirAsync(path.dirname(targetDir), { recursive: true });
+    try {
+      await mkdirAsync(targetDir);
+      targetCreated = true;
+    } catch (error) {
+      if (error?.code === 'EEXIST') {
+        throw new ProfileCopyError(
+          'destination-exists',
+          `The destination profile "${targetName}" already exists: ${redactSecrets(targetDir)}. ` +
+            'Choose another name; the copy tool never overwrites or merges a profile.',
+        );
+      }
+      throw error;
     }
-    if (error instanceof ProfileCopyError) {
-      throw new ProfileCopyError(error.code, `${error.message}${cleanupNote}`);
+    const dirSet = new Set();
+    for (const relative of plan.directories) {
+      if (relative !== '' && relative !== '.') {
+        dirSet.add(relative);
+      }
     }
-    throw new ProfileCopyError(
-      'copy-failed',
-      `Copying the profile failed: ${redactSecrets(error?.message ?? String(error))}.${cleanupNote}`,
-    );
+    const files = plan.files;
+    for (const file of files) {
+      const parent = path.dirname(file.relative);
+      if (parent !== '.' && parent !== '') {
+        dirSet.add(parent);
+      }
+    }
+    // Create only leaf directories (with recursive: true) using bounded
+    // concurrency so we skip redundant parent mkdir syscalls.
+    const allDirs = [...dirSet];
+    const parentSet = new Set();
+    for (const dir of allDirs) {
+      let current = path.dirname(dir);
+      while (current !== '.' && current !== '' && !parentSet.has(current)) {
+        parentSet.add(current);
+        const next = path.dirname(current);
+        if (next === current) {
+          break;
+        }
+        current = next;
+      }
+    }
+    const leafDirs = allDirs.filter((dir) => !parentSet.has(dir));
+    if (leafDirs.length > 0) {
+      const mkdirWorkers = Math.max(1, Math.min(concurrency, leafDirs.length));
+      let nextDir = 0;
+      let firstDirError = null;
+      const workers = Array.from({ length: mkdirWorkers }, async () => {
+        while (firstDirError === null) {
+          const index = nextDir;
+          if (index >= leafDirs.length) {
+            return;
+          }
+          nextDir += 1;
+          try {
+            await mkdirAsync(path.join(targetDir, leafDirs[index]), { recursive: true });
+          } catch (error) {
+            if (error?.code !== 'EEXIST') {
+              if (firstDirError === null) {
+                firstDirError = error;
+              }
+              return;
+            }
+          }
+        }
+      });
+      await Promise.allSettled(workers);
+      if (firstDirError !== null) {
+        throw firstDirError;
+      }
+    }
+    if (files.length > 0) {
+      const workerCount = Math.max(1, Math.min(concurrency, files.length));
+      let nextIndex = 0;
+      let firstError = null;
+      const workers = Array.from({ length: workerCount }, async () => {
+        while (firstError === null) {
+          const index = nextIndex;
+          if (index >= files.length) {
+            return;
+          }
+          nextIndex += 1;
+          const file = files[index];
+          try {
+            await copyFileAsyncWithRetry(file.source, path.join(targetDir, file.relative));
+          } catch (error) {
+            if (firstError === null) {
+              firstError = error;
+            }
+            return;
+          }
+        }
+      });
+      await Promise.allSettled(workers);
+      if (firstError !== null) {
+        throw firstError;
+      }
+    }
+  } catch (error) {
+    throw wrapCopyError(error, targetDir, targetCreated, createdParentRoot);
   }
 }
 
@@ -3051,37 +3223,117 @@ function normalizeRelativePath(relative) {
     .join('/');
 }
 
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+}
+
+function buildIdentityRegExp(segments) {
+  if (segments.length === 1 && segments[0] === '**') {
+    return /^.*$/iu;
+  }
+  let body = '';
+  for (let i = 0; i < segments.length; i += 1) {
+    const segment = segments[i];
+    if (segment === '**') {
+      if (i === 0) {
+        body += '(?:[^/]+/)*';
+      } else if (i === segments.length - 1) {
+        body += '(?:/.*)?';
+      } else {
+        body += '/(?:[^/]+/)*';
+      }
+    } else {
+      if (i > 0 && segments[i - 1] !== '**') {
+        body += '/';
+      }
+      body += segment === '*' ? '[^/]+' : escapeRegExp(segment);
+    }
+  }
+  return new RegExp(`^${body}$`, 'iu');
+}
+
 function compileIdentityPattern(pattern) {
   const cached = IDENTITY_GLOB_CACHE.get(pattern);
   if (cached !== undefined) {
     return cached;
   }
-  const segments = normalizeRelativePath(pattern).split('/');
-  const compiled = { segments, source: pattern };
+  const rawSegments = normalizeRelativePath(pattern).split('/');
+  const segments = [];
+  const lowerSegments = [];
+  for (const segment of rawSegments) {
+    if (segment === '**' && segments[segments.length - 1] === '**') {
+      continue;
+    }
+    segments.push(segment);
+    lowerSegments.push(segment.toLowerCase());
+  }
+  const regex = buildIdentityRegExp(segments);
+  const compiled = { segments, lowerSegments, regex, source: pattern };
   IDENTITY_GLOB_CACHE.set(pattern, compiled);
   return compiled;
 }
 
-function matchSegments(pattern, pathSegments, patternIndex, pathIndex) {
-  if (patternIndex === pattern.length) {
-    return pathIndex === pathSegments.length;
+function compileIdentityPatterns(patterns) {
+  const compiled = [];
+  for (let index = 0; index < patterns.length; index += 1) {
+    const pattern = patterns[index];
+    if (!nonEmptyString(pattern)) {
+      continue;
+    }
+    compiled.push({ index, ...compileIdentityPattern(pattern.trim()) });
   }
-  const segment = pattern[patternIndex];
-  if (segment === '**') {
-    for (let next = pathIndex; next <= pathSegments.length; next += 1) {
-      if (matchSegments(pattern, pathSegments, patternIndex + 1, next)) {
-        return true;
+  return compiled;
+}
+
+// True when a directory at `dirLowerSegments` (lowercase segments from the
+// profile root) can contain at least one descendant file matching a pattern.
+// Because SQLite -wal companions live in the exact same directory as their
+// database, checking pattern prefixes at directory depth is always exact.
+function canContainIdentityDescendant(dirLowerSegments, compiledPatterns) {
+  const depth = dirLowerSegments.length;
+  for (let p = 0; p < compiledPatterns.length; p += 1) {
+    const pat = compiledPatterns[p].lowerSegments;
+    let possible = true;
+    let reachedGlobStar = false;
+    for (let i = 0; i < depth; i += 1) {
+      if (i >= pat.length) {
+        possible = false;
+        break;
+      }
+      const seg = pat[i];
+      if (seg === '**') {
+        reachedGlobStar = true;
+        break;
+      }
+      if (seg !== '*' && seg !== dirLowerSegments[i]) {
+        possible = false;
+        break;
       }
     }
-    return false;
+    if (possible && (reachedGlobStar || depth < pat.length)) {
+      return true;
+    }
   }
-  if (pathIndex >= pathSegments.length) {
-    return false;
+  return false;
+}
+
+function compiledKeepIndex(normalized, compiledPatterns) {
+  for (let i = 0; i < compiledPatterns.length; i += 1) {
+    if (compiledPatterns[i].regex.test(normalized)) {
+      return compiledPatterns[i].index;
+    }
   }
-  if (segment !== '*' && segment.toLowerCase() !== pathSegments[pathIndex].toLowerCase()) {
-    return false;
+  return -1;
+}
+
+function identityFileOrCompanionMatches(normalized, compiledPatterns) {
+  if (compiledKeepIndex(normalized, compiledPatterns) >= 0) {
+    return true;
   }
-  return matchSegments(pattern, pathSegments, patternIndex + 1, pathIndex + 1);
+  if (/-wal$/iu.test(normalized)) {
+    return compiledKeepIndex(normalized.slice(0, -4), compiledPatterns) >= 0;
+  }
+  return compiledKeepIndex(`${normalized}-wal`, compiledPatterns) >= 0;
 }
 
 // The index of the first pattern that matches a "/"-separated relative path, or
@@ -3092,12 +3344,12 @@ export function identityKeepIndex(relative, patterns) {
   if (!Array.isArray(patterns) || patterns.length === 0) {
     return -1;
   }
-  const segments = normalizeRelativePath(relative).split('/');
+  const normalized = normalizeRelativePath(relative);
   for (const [index, pattern] of patterns.entries()) {
     if (!nonEmptyString(pattern)) {
       continue;
     }
-    if (matchSegments(compileIdentityPattern(pattern.trim()).segments, segments, 0, 0)) {
+    if (compileIdentityPattern(pattern.trim()).regex.test(normalized)) {
       return index;
     }
   }
@@ -3122,23 +3374,26 @@ function sqliteCompanion(relative) {
 // caller can report it. The input plan is never mutated, so the full-copy path is
 // byte-identical when copy_contents is unset.
 export function restrictPlanToIdentity(plan, patterns) {
+  const compiled = compileIdentityPatterns(Array.isArray(patterns) ? patterns : []);
   const order = new Map();
   const kept = [];
+  const normalizedByFile = new Map();
+  const byRelative = new Map();
   for (const file of plan.files) {
-    const index = identityKeepIndex(file.relative, patterns);
+    const normalized = normalizeRelativePath(file.relative);
+    normalizedByFile.set(file, normalized);
+    byRelative.set(normalized.toLowerCase(), file);
+    const index = compiledKeepIndex(normalized, compiled);
     if (index < 0) {
       continue;
     }
     order.set(file.relative, index);
     kept.push(file);
   }
-  const byRelative = new Map();
-  for (const file of plan.files) {
-    byRelative.set(normalizeRelativePath(file.relative).toLowerCase(), file);
-  }
   const keptSet = new Set(kept.map((file) => file.relative));
   for (const file of [...kept]) {
-    const companion = byRelative.get(sqliteCompanion(file.relative).toLowerCase());
+    const normalized = normalizedByFile.get(file);
+    const companion = byRelative.get(sqliteCompanion(normalized).toLowerCase());
     if (companion !== undefined && !keptSet.has(companion.relative)) {
       keptSet.add(companion.relative);
       order.set(companion.relative, order.get(file.relative) ?? 0);
@@ -3154,28 +3409,39 @@ export function restrictPlanToIdentity(plan, patterns) {
     })
     .map((entry) => entry.file);
   const directories = new Set();
+  const topLevelBuckets = new Map();
+  let totalBytes = 0;
   for (const file of ordered) {
-    const segments = normalizeRelativePath(file.relative).split('/');
+    const normalized = normalizedByFile.get(file);
+    const segments = normalized.split('/');
     for (let depth = 1; depth < segments.length; depth += 1) {
       directories.add(segments.slice(0, depth).join('/'));
     }
+    const head = segments[0].toLowerCase();
+    let bucket = topLevelBuckets.get(head);
+    if (bucket === undefined) {
+      bucket = { files: 0, bytes: 0 };
+      topLevelBuckets.set(head, bucket);
+    }
+    bucket.files += 1;
+    bucket.bytes += file.bytes;
+    totalBytes += file.bytes;
   }
   const keptDirectories = plan.directories.filter((relative) =>
     directories.has(normalizeRelativePath(relative)),
   );
   const topLevel = plan.topLevel.map((entry) => {
     const prefix = normalizeRelativePath(entry.path).toLowerCase();
-    const files = ordered.filter((file) => {
-      const normalized = normalizeRelativePath(file.relative).toLowerCase();
-      return normalized === prefix || normalized.startsWith(`${prefix}/`);
-    });
+    const bucket = topLevelBuckets.get(prefix);
+    const files = bucket === undefined ? 0 : bucket.files;
+    const bytes = bucket === undefined ? 0 : bucket.bytes;
     return {
       ...entry,
-      files: files.length,
-      bytes: files.reduce((total, file) => total + file.bytes, 0),
+      files,
+      bytes,
       // A top-level entry that kept nothing is reported as dropped by the tier,
       // not as an empty directory the copy created.
-      excluded: entry.excluded === null && files.length === 0 ? 'identity' : entry.excluded,
+      excluded: entry.excluded === null && files === 0 ? 'identity' : entry.excluded,
     };
   });
   return {
@@ -3183,7 +3449,7 @@ export function restrictPlanToIdentity(plan, patterns) {
     directories: keptDirectories,
     files: ordered,
     topLevel,
-    bytes: ordered.reduce((total, file) => total + file.bytes, 0),
+    bytes: totalBytes,
     identity: {
       keep: [...patterns],
       keptFiles: ordered.length,

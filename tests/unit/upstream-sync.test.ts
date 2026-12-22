@@ -778,8 +778,8 @@ describe('pin discovery and the fail-closed guard', () => {
       wrapperTo: '0.6.4',
       // The fixture copies the real plugins/ tree, so `versionFrom` must be the
       // version the tree is at; the rewrite target is arbitrary.
-      versionFrom: '2.31.5',
-      versionTo: '2.31.6',
+      versionFrom: '2.31.6',
+      versionTo: '2.31.7',
     });
     expect(written.changed).toContain('shared/core/lib/provision.mjs');
     expect(written.changed).toContain('plugins/cloakbrowser/.mcp.json');
@@ -787,14 +787,14 @@ describe('pin discovery and the fail-closed guard', () => {
     const state = pins.readPinState(root);
     expect(state.bridge).toBe('1.15.2');
     expect(state.wrapper).toBe('0.6.4');
-    expect(state.pluginVersions.map((entry) => entry.version)).toEqual(['2.31.6', '2.31.6']);
+    expect(state.pluginVersions.map((entry) => entry.version)).toEqual(['2.31.7', '2.31.7']);
     expect(readFileSync(path.join(root, 'plugins/cloakbrowser/lib/provision.mjs'), 'utf8')).toContain(
       'cloakbrowser-mcp@1.15.2',
     );
     expect(readFileSync(path.join(root, 'plugins/cloakbrowser/README.md'), 'utf8')).toContain(
       'cloakbrowser-mcp@1.15.2',
     );
-    expect(readFileSync(path.join(root, 'plugins/cloakbrowser/README.md'), 'utf8')).toContain('2.31.6');
+    expect(readFileSync(path.join(root, 'plugins/cloakbrowser/README.md'), 'utf8')).toContain('2.31.7');
     expect(pins.checkPinState(root).ok).toBe(true);
   });
 });

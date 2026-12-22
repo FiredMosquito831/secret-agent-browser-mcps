@@ -89,6 +89,7 @@ import {
   COPY_KEEP_LOCK_WAIT_MS,
   copyContentsClampedNote,
   copyPlanToTarget,
+  copyPlanToTargetAsync,
   createProfileLock,
   DEFAULT_PROFILE_NAME,
   effectiveProfileDir,
@@ -1382,18 +1383,20 @@ function copyFailureHint(error) {
 }
 
 // The plan for one copy. "full" is exactly the plan 2.12-2.19 produced, byte for
-// byte; "identity" filters that same plan through the engine's identityCopy
-// descriptor, so the two tiers can never disagree about exclusions or bytes.
+// byte; "identity" prunes the walk with the engine's identityCopy descriptor and
+// filters that same plan through restrictPlanToIdentity, producing the exact
+// same file list and byte total while skipping unrelated directories.
 function copyPlanFor(baseDir) {
-  const plan = planCopy(baseDir, { engineLockFile: copyEngineLockFile() });
-  if (copyContents !== COPY_CONTENTS_IDENTITY || identityCopyDescriptor === null) {
+  const isIdentity = copyContents === COPY_CONTENTS_IDENTITY && identityCopyDescriptor !== null;
+  const plan = planCopy(baseDir, {
+    engineLockFile: copyEngineLockFile(),
+    identityKeep: isIdentity ? identityCopyDescriptor.keep : null,
+  });
+  if (!isIdentity) {
     return plan;
   }
   const restricted = restrictPlanToIdentity(plan, identityCopyDescriptor.keep);
-  log(
-    `copy_contents "identity": keeping ${restricted.files.length} of ${plan.files.length} files ` +
-      `(${restricted.bytes} of ${plan.bytes} bytes)`,
-  );
+  log(`copy_contents "identity": keeping ${restricted.files.length} files (${restricted.bytes} bytes)`);
   return restricted;
 }
 // The copy object every report reads. `state` moves prepared -> discarded (the
@@ -1430,8 +1433,7 @@ function buildCopyReport({ kind, baseDir, sessionDir, baseCreated, plan, lockHan
 }
 // Copy one base into one session directory and mark it. Nothing outside the
 // session directory is created, written, moved or deleted.
-function writeSessionCopy({ baseDir, sessionDir, label, plan }) {
-  copyPlanToTarget(plan, sessionDir, { targetName: path.basename(sessionDir) });
+function writeSessionOwnerMarker({ baseDir, sessionDir, label }) {
   // Mark the copy as owned by this broker before the engine starts, so an
   // explicit --prune can never remove it in the window before the bridge writes
   // its own lock. A failed marker write is logged and does not stop the session:
@@ -1447,6 +1449,16 @@ function writeSessionCopy({ baseDir, sessionDir, label, plan }) {
         'the bridge lock protects the copy once the backend starts',
     );
   }
+}
+
+function writeSessionCopy({ baseDir, sessionDir, label, plan }) {
+  copyPlanToTarget(plan, sessionDir, { targetName: path.basename(sessionDir) });
+  writeSessionOwnerMarker({ baseDir, sessionDir, label });
+}
+
+async function writeSessionCopyAsync({ baseDir, sessionDir, label, plan }) {
+  await copyPlanToTargetAsync(plan, sessionDir, { targetName: path.basename(sessionDir) });
+  writeSessionOwnerMarker({ baseDir, sessionDir, label });
 }
 // profile_isolation=copy and copy-keep (2.12.0, 2.13.0). The preflight above
 // proved the base has no live owner. From here the broker becomes the base's
@@ -1466,7 +1478,7 @@ function writeSessionCopy({ baseDir, sessionDir, label, plan }) {
 // all of them about the base being a READ-ONLY source: it takes no lock on the
 // base, it never creates the base directory, and an absent base is an empty copy
 // (a first-ever start has nothing to carry) rather than a refusal.
-function prepareCopySession(options = {}) {
+function beginPrepareCopySession(options = {}) {
   const baseDir =
     typeof options.baseDir === 'string' && options.baseDir !== ''
       ? options.baseDir
@@ -1556,37 +1568,67 @@ function prepareCopySession(options = {}) {
   // A base that does not exist yet carries nothing, so the copy is an empty
   // session directory. The base itself is never created in "session" mode.
   const baseAbsent = sessionMode && !existsSync(baseDir);
-  let plan;
-  try {
-    plan = baseAbsent ? { directories: [], files: [], bytes: 0 } : copyPlanFor(baseDir);
-    writeSessionCopy({ baseDir, sessionDir, label: copyModeLabel, plan });
-  } catch (error) {
-    if (held !== null) {
-      const released = releaseProfileLock(held);
-      if (released.error !== null) {
-        log(released.error);
-      }
-    }
-    engineError =
-      `The ${copyModeLabel}-mode session copy failed: ${sentence(redactSecrets(error?.message ?? String(error)))}` +
-      `${copyFailureHint(error)} The backend was not started.`;
-    log(engineError);
-    return null;
-  }
+  return { baseDir, sessionDir, baseCreated, held, baseAbsent };
+}
+
+function finishPrepareCopySession(ctx, plan) {
   log(
-    `profile ${copyModeLabel}: base=${baseDir} copy=${sessionDir} files=${plan.files.length} ` +
-      `bytes=${plan.bytes}${baseCreated ? ' baseCreated=true' : ''}${baseAbsent ? ' baseAbsent=true' : ''}`,
+    `profile ${copyModeLabel}: base=${ctx.baseDir} copy=${ctx.sessionDir} files=${plan.files.length} ` +
+      `bytes=${plan.bytes}${ctx.baseCreated ? ' baseCreated=true' : ''}${ctx.baseAbsent ? ' baseAbsent=true' : ''}`,
   );
-  copyBaseLockHandle = held;
+  copyBaseLockHandle = ctx.held;
   return buildCopyReport({
     kind: copyKeepMode ? 'copy-keep' : sessionMode ? 'session' : 'copy',
-    baseDir,
-    sessionDir,
-    baseCreated,
+    baseDir: ctx.baseDir,
+    sessionDir: ctx.sessionDir,
+    baseCreated: ctx.baseCreated,
     plan,
-    lockHandle: held,
+    lockHandle: ctx.held,
     at: new Date().toISOString(),
   });
+}
+
+function failPrepareCopySession(ctx, error) {
+  if (ctx.held !== null) {
+    const released = releaseProfileLock(ctx.held);
+    if (released.error !== null) {
+      log(released.error);
+    }
+  }
+  engineError =
+    `The ${copyModeLabel}-mode session copy failed: ${sentence(redactSecrets(error?.message ?? String(error)))}` +
+    `${copyFailureHint(error)} The backend was not started.`;
+  log(engineError);
+  return null;
+}
+
+function prepareCopySession(options = {}) {
+  const ctx = beginPrepareCopySession(options);
+  if (ctx === null) {
+    return null;
+  }
+  try {
+    const plan = ctx.baseAbsent ? { directories: [], files: [], bytes: 0 } : copyPlanFor(ctx.baseDir);
+    writeSessionCopy({ baseDir: ctx.baseDir, sessionDir: ctx.sessionDir, label: copyModeLabel, plan });
+    return finishPrepareCopySession(ctx, plan);
+  } catch (error) {
+    return failPrepareCopySession(ctx, error);
+  }
+}
+
+async function prepareCopySessionAsync(ctx) {
+  try {
+    const plan = ctx.baseAbsent ? { directories: [], files: [], bytes: 0 } : copyPlanFor(ctx.baseDir);
+    await writeSessionCopyAsync({
+      baseDir: ctx.baseDir,
+      sessionDir: ctx.sessionDir,
+      label: copyModeLabel,
+      plan,
+    });
+    return finishPrepareCopySession(ctx, plan);
+  } catch (error) {
+    return failPrepareCopySession(ctx, error);
+  }
 }
 // on_locked=copy (2.20.0): the base keeps its owner, so this copy takes no lock
 // of its own and the base is only ever read. A base that does not exist here is
@@ -1600,16 +1642,9 @@ function prepareCopySession(options = {}) {
 // taken and this start goes down the 2.16.0 hold path instead: the copy is no
 // longer owed, the cached tool list stays, and when the base is free this session
 // runs on the real profile.
-function prepareOnLockedCopy(request) {
+function beginPrepareOnLockedCopy(request) {
   const baseDir = request.baseDir;
   const sessionDir = request.sessionDir;
-  // profile_isolation "session" shares this function: its copy is planned at start
-  // and taken at the first browser action exactly like an on_locked one, and the
-  // seat gate must apply to it the same way (the free CloakBrowser tier is one
-  // browser, and "session" does not change that). What differs is the wording and
-  // one fact: a "session" copy is taken from a base that may be LIVE, which is the
-  // whole point of the mode, so the "no longer exists" refusal below is a
-  // first-start empty copy there instead.
   const sessionKind = request.kind === 'session';
   const label = sessionKind ? 'session' : 'copy-on-lock';
   const seat = seatFacts();
@@ -1649,33 +1684,63 @@ function prepareOnLockedCopy(request) {
       return null;
     }
   }
-  let plan;
-  try {
-    plan = baseAbsent ? { directories: [], files: [], bytes: 0 } : copyPlanFor(baseDir);
-    writeSessionCopy({ baseDir, sessionDir, label, plan });
-  } catch (error) {
-    engineError =
-      `${sessionKind ? 'The session-mode copy failed' : 'The copy-on-lock session copy failed'}: ` +
-      `${sentence(redactSecrets(error?.message ?? String(error)))}` +
-      `${copyFailureHint(error)} The backend was not started; no other profile was used.`;
-    log(engineError);
-    return null;
-  }
+  return { request, baseDir, sessionDir, sessionKind, label, baseAbsent };
+}
+
+function finishPrepareOnLockedCopy(ctx, plan) {
   log(
-    (sessionKind ? 'profile_isolation "session": ' : 'on_locked=copy: ') +
-      `base=${baseDir} copy=${sessionDir} files=${plan.files.length} bytes=${plan.bytes} ` +
-      `owner=${request.owner?.pid ?? 'unknown'}${baseAbsent ? ' baseAbsent=true' : ''}`,
+    (ctx.sessionKind ? 'profile_isolation "session": ' : 'on_locked=copy: ') +
+      `base=${ctx.baseDir} copy=${ctx.sessionDir} files=${plan.files.length} bytes=${plan.bytes} ` +
+      `owner=${ctx.request.owner?.pid ?? 'unknown'}${ctx.baseAbsent ? ' baseAbsent=true' : ''}`,
   );
   return buildCopyReport({
-    kind: sessionKind ? 'session' : 'on-locked',
-    baseDir,
-    sessionDir,
+    kind: ctx.sessionKind ? 'session' : 'on-locked',
+    baseDir: ctx.baseDir,
+    sessionDir: ctx.sessionDir,
     baseCreated: false,
     plan,
     lockHandle: null,
-    owner: request.owner ?? null,
-    at: request.at ?? new Date().toISOString(),
+    owner: ctx.request.owner ?? null,
+    at: ctx.request.at ?? new Date().toISOString(),
   });
+}
+
+function failPrepareOnLockedCopy(ctx, error) {
+  engineError =
+    `${ctx.sessionKind ? 'The session-mode copy failed' : 'The copy-on-lock session copy failed'}: ` +
+    `${sentence(redactSecrets(error?.message ?? String(error)))}` +
+    `${copyFailureHint(error)} The backend was not started; no other profile was used.`;
+  log(engineError);
+  return null;
+}
+
+function prepareOnLockedCopy(request) {
+  const ctx = beginPrepareOnLockedCopy(request);
+  if (ctx === null) {
+    return null;
+  }
+  try {
+    const plan = ctx.baseAbsent ? { directories: [], files: [], bytes: 0 } : copyPlanFor(ctx.baseDir);
+    writeSessionCopy({ baseDir: ctx.baseDir, sessionDir: ctx.sessionDir, label: ctx.label, plan });
+    return finishPrepareOnLockedCopy(ctx, plan);
+  } catch (error) {
+    return failPrepareOnLockedCopy(ctx, error);
+  }
+}
+
+async function prepareOnLockedCopyAsync(ctx) {
+  try {
+    const plan = ctx.baseAbsent ? { directories: [], files: [], bytes: 0 } : copyPlanFor(ctx.baseDir);
+    await writeSessionCopyAsync({
+      baseDir: ctx.baseDir,
+      sessionDir: ctx.sessionDir,
+      label: ctx.label,
+      plan,
+    });
+    return finishPrepareOnLockedCopy(ctx, plan);
+  } catch (error) {
+    return failPrepareOnLockedCopy(ctx, error);
+  }
 }
 // The profileFallback object an on_locked=copy start reports. Its reason is the
 // one sentence every surface shares (R8 wording for 2.20.0).
@@ -1706,6 +1771,40 @@ function sessionCopyFallbackFor(request) {
     createdEmpty: false,
     reason: profileSessionNote(request.baseDir, request.sessionDir),
   };
+}
+
+// Serializes in-flight async parallel session copies (concurrency=16) so
+// incoming client JSON-RPC lines never interleave or race while a copy runs.
+let copyInFlight = null;
+const copyWaitQueue = [];
+
+function drainCopyWaitQueue() {
+  while (copyWaitQueue.length > 0 && copyInFlight === null && !state.shuttingDown) {
+    const nextLine = copyWaitQueue.shift();
+    processClientLine(nextLine);
+  }
+}
+
+// Start an async parallel copy for the pendingCopy request. Sync pre-checks
+// (seat gate, missing base, base lock, stale sessionDir cleanup) run up front so
+// refusals return immediately; only the walk + parallel copy run asynchronously.
+function startPendingCopyAsync() {
+  if (pendingCopy === null) {
+    return { started: false };
+  }
+  const request = pendingCopy;
+  if (request.kind === 'on-locked' || request.kind === 'session') {
+    const ctx = beginPrepareOnLockedCopy(request);
+    if (ctx === null) {
+      return { started: false };
+    }
+    return { started: true, promise: prepareOnLockedCopyAsync(ctx) };
+  }
+  const ctx = beginPrepareCopySession({ baseDir: request.baseDir, sessionDir: request.sessionDir });
+  if (ctx === null) {
+    return { started: false };
+  }
+  return { started: true, promise: prepareCopySessionAsync(ctx) };
 }
 
 // Take the copy this session owes as soon as the setting allows it. Under
@@ -1765,6 +1864,62 @@ function coldCopyStartNeeded() {
     return false;
   }
   return ensureHeldToolList().source === 'none';
+}
+
+function takeColdCopyNowAsync() {
+  if (pendingCopy === null || copyInFlight !== null) {
+    return false;
+  }
+  const before = engineError;
+  const started = startPendingCopyAsync();
+  if (!started.started) {
+    recordCopyRefusal(before);
+    log(
+      'cold start: this configuration has no cached tool list and the session copy could not be taken, so the ' +
+        'broker meta-tools answer tools/list until the copy succeeds',
+    );
+    return false;
+  }
+  copyInFlight = started.promise
+    .then((copy) => {
+      copyInFlight = null;
+      if (state.shuttingDown) {
+        if (copy !== null) {
+          pendingCopy = null;
+          copySession = copy;
+          adoptTakenCopy();
+        }
+        return;
+      }
+      if (copy === null) {
+        recordCopyRefusal(before);
+        log(
+          'cold start: this configuration has no cached tool list and the session copy could not be taken, so the ' +
+            'broker meta-tools answer tools/list until the copy succeeds',
+        );
+      } else {
+        pendingCopy = null;
+        copySession = copy;
+        adoptTakenCopy();
+        log(
+          'cold start: no cached tool list exists for this configuration, so the session copy is taken now and the ' +
+            'backend starts before the client asks for its tool list',
+        );
+        if (outputDirUnresolved() && state.engineError === null) {
+          log('backend start deferred until initialize: the artifact directory depends on the client roots');
+        } else {
+          startBackend();
+        }
+      }
+      drainCopyWaitQueue();
+    })
+    .catch((error) => {
+      copyInFlight = null;
+      log(`cold start: async session copy failed unexpectedly: ${error?.message ?? String(error)}`);
+      recordCopyRefusal(before);
+      drainCopyWaitQueue();
+    });
+  return true;
 }
 
 function takeColdCopyNow() {
@@ -1957,7 +2112,11 @@ function recheckProfileAtBrowserAction() {
 // spawned with the copy's directory in its environment, so the copy is on disk
 // before the spawn; a re-copy after the browser closed reuses this session's path
 // (the backend was started with it and cannot be told a new one without M2).
-function ensureBrowserSessionCopy(rawLine) {
+function ensureBrowserSessionCopy(rawLine, message = null) {
+  if (copyInFlight !== null) {
+    copyWaitQueue.push(rawLine);
+    return { ok: true, queued: true };
+  }
   if (state.profile.pendingCopy === null) {
     // 2.24.0: the profile was free at start; it may not be free now. A blocked
     // profile plans the same outcome the start preflight would have planned, and
@@ -1984,7 +2143,8 @@ function ensureBrowserSessionCopy(rawLine) {
     }
   }
   const before = engineError;
-  if (!takePendingCopyNow()) {
+  const started = startPendingCopyAsync();
+  if (!started.started) {
     const refusal = recordCopyRefusal(before);
     return {
       ok: false,
@@ -1995,11 +2155,69 @@ function ensureBrowserSessionCopy(rawLine) {
       error: refusal ?? 'the session copy could not be taken',
     };
   }
-  adoptTakenCopy();
-  if (state.child === null) {
-    return startBackendWithClientHandshake(rawLine);
-  }
-  return { ok: true };
+  copyInFlight = started.promise
+    .then((copy) => {
+      copyInFlight = null;
+      if (state.shuttingDown) {
+        if (copy !== null) {
+          pendingCopy = null;
+          copySession = copy;
+          adoptTakenCopy();
+        }
+        return;
+      }
+      if (copy === null) {
+        recordCopyRefusal(before);
+        if (message?.method === 'tools/call') {
+          sendToolError(
+            message.id,
+            holdState.active
+              ? holdToolError(message.params?.name)
+              : pendingCopyToolError(message.params?.name),
+          );
+        } else if (message?.method === 'tools/list') {
+          sendHeldToolList(message.id, message.params?.cursor);
+        }
+        drainCopyWaitQueue();
+        return;
+      }
+      pendingCopy = null;
+      copySession = copy;
+      adoptTakenCopy();
+      if (state.child === null) {
+        const launch = startBackendWithClientHandshake(rawLine);
+        if (launch.queued === true) {
+          drainCopyWaitQueue();
+          return;
+        }
+        if (!launch.ok) {
+          if (message?.method === 'tools/call') {
+            sendToolError(message.id, launch.error ?? backendDescription());
+          } else if (message?.method === 'tools/list') {
+            sendHeldToolList(message.id, message.params?.cursor);
+          }
+          drainCopyWaitQueue();
+          return;
+        }
+      }
+      if (message !== null) {
+        handleClientRequest(message, rawLine);
+      }
+      drainCopyWaitQueue();
+    })
+    .catch((error) => {
+      copyInFlight = null;
+      const refusal = error?.message ?? String(error);
+      log(`async session copy failed unexpectedly: ${refusal}`);
+      recordCopyRefusal(before);
+      if (message?.method === 'tools/call') {
+        sendToolError(message.id, pendingCopyToolError(message.params?.name));
+      } else if (message?.method === 'tools/list') {
+        sendHeldToolList(message.id, message.params?.cursor);
+      }
+      drainCopyWaitQueue();
+    });
+  return { ok: true, queued: true };
 }
 
 // Start the backend for a call the broker is answering itself, and give the new
@@ -2422,11 +2640,33 @@ function stopBrowserWatch() {
   }
 }
 
+let deferredReleaseForRetire = false;
+
+function willRetireOnClose() {
+  return (
+    retireOnCloseEnabled &&
+    !state.shuttingDown &&
+    state.engineId === PASSWORD_MANAGER_ENGINE_ID &&
+    state.profile.isolation !== 'session' &&
+    state.profile.copy?.kind !== 'copy-keep' &&
+    state.child !== null
+  );
+}
+
 function cancelRetireOnClose() {
   if (state.browser.retireTimer !== null) {
     clearTimeout(state.browser.retireTimer);
     state.browser.retireTimer = null;
   }
+  deferredReleaseForRetire = false;
+}
+
+function releaseDeferredSessionForRetire() {
+  if (!deferredReleaseForRetire || state.shuttingDown || state.child !== null) {
+    return;
+  }
+  deferredReleaseForRetire = false;
+  releaseSessionForClosedBrowser();
 }
 
 function hasInFlightToolCall() {
@@ -2439,15 +2679,12 @@ function hasInFlightToolCall() {
 }
 
 function scheduleRetireOnClose(source) {
-  cancelRetireOnClose();
-  if (
-    !retireOnCloseEnabled ||
-    state.shuttingDown ||
-    state.engineId !== PASSWORD_MANAGER_ENGINE_ID ||
-    state.profile.isolation === 'session' ||
-    state.profile.copy?.kind === 'copy-keep' ||
-    state.child === null
-  ) {
+  if (state.browser.retireTimer !== null) {
+    clearTimeout(state.browser.retireTimer);
+    state.browser.retireTimer = null;
+  }
+  if (!willRetireOnClose()) {
+    deferredReleaseForRetire = false;
     return;
   }
   state.browser.retireTimer = setTimeout(() => {
@@ -2459,6 +2696,7 @@ function scheduleRetireOnClose(source) {
       state.child === null ||
       state.profile.copy?.kind === 'copy-keep'
     ) {
+      deferredReleaseForRetire = false;
       return;
     }
     const child = state.child;
@@ -2467,6 +2705,7 @@ function scheduleRetireOnClose(source) {
     }
     const reprobe = probeBrowser();
     if (reprobe !== null && reprobe.live) {
+      deferredReleaseForRetire = false;
       state.browser.open = true;
       state.browser.source = 'engine-lock';
       state.browser.changedAt = Date.now();
@@ -2563,6 +2802,14 @@ function noteBrowserClosed(source) {
     log(`browser close observed (${source})`);
   } else {
     log(`browser closed (${source}); releasing what this session holds for it`);
+  }
+  if (willRetireOnClose()) {
+    // Defer disposable copy deletion until after the retiring launcher exits so
+    // Windows handles are released before removal retries run; cancelled if
+    // retirement is aborted (e.g. engine lock returns live).
+    deferredReleaseForRetire = true;
+    scheduleRetireOnClose(source);
+    return;
   }
   releaseSessionForClosedBrowser();
   scheduleRetireOnClose(source);
@@ -6497,6 +6744,11 @@ function discardCopySession() {
   if (copy.discarded && !existsSync(copy.sessionDir)) {
     return;
   }
+  if (copy.state === 'leftover' && copy.kind !== 'copy-keep' && copy.kind !== 'session') {
+    log(
+      `profile ${copy.kind}: retrying removal of leftover disposable session copy ${copy.sessionDir} at shutdown`,
+    );
+  }
   const removed = removeSessionCopyWithRetry(copy.sessionDir);
   if (removed.ok) {
     copy.discarded = true;
@@ -6773,6 +7025,11 @@ function beginShutdown() {
   // so the process exits promptly (2.23.0).
   clearAllStartupTimers();
   log('stdin closed; stopping backend');
+  if (copyInFlight !== null) {
+    log('shutdown: waiting for in-flight session copy to finish before cleanup');
+    copyInFlight.finally(() => sweepThenCompleteShutdown());
+    return;
+  }
   const child = state.child;
   if (child === null || child.exitCode !== null || child.signalCode !== null) {
     // Q17: the launcher already exited, but its descendants (shim, Python
@@ -6905,7 +7162,7 @@ function handleClientRequest(message, rawLine) {
       // profile_lifetime "browser" (2.20.0): this is the first browser action (or
       // the first one after the browser closed), so the session copy is taken
       // now, before the backend is started with it or forwarded this call.
-      const sessionCopy = ensureBrowserSessionCopy(rawLine);
+      const sessionCopy = ensureBrowserSessionCopy(rawLine, message);
       if (sessionCopy.queued === true) {
         // Buffered behind the artifact-directory resolution; the deferred start
         // replays it, so nothing is answered here.
@@ -6934,6 +7191,7 @@ function handleClientRequest(message, rawLine) {
       // instead of writing into a closing pipe or skipping respawn.
       const retiring = state.child;
       state.backend.retiredForClose = false;
+      deferredReleaseForRetire = false;
       state.backendSubstate = null;
       state.initializeAnsweredAt = null;
       if (retiring !== null && retiring.exitCode === null && retiring.signalCode === null) {
@@ -7016,7 +7274,7 @@ function handleClientRequest(message, rawLine) {
         // on — and no way to take the copy that would create the cache. The copy
         // is taken and the backend started here, and the backend answers this
         // list below.
-        const sessionCopy = ensureBrowserSessionCopy(rawLine);
+        const sessionCopy = ensureBrowserSessionCopy(rawLine, message);
         if (sessionCopy.queued === true) {
           return;
         }
@@ -7467,7 +7725,23 @@ function startBackend() {
       log(
         `browser-close retire: launcher pid=${child.pid ?? 'unknown'} exited cleanly; broker stays connected`,
       );
-      sweepOrphanedBackendProcesses('browser-close retire', child.pid);
+      if (jobGuard.active === true && Number.isInteger(child.pid) && child.pid >= 1) {
+        jobGuard
+          .killTree(child.pid)
+          .then(
+            (result) => {
+              if (result !== null && typeof result === 'object' && result.killed > 0) {
+                log(
+                  `browser-close retire: stopped ${result.killed} surviving backend process(es) left by launcher pid ${child.pid}`,
+                );
+              }
+            },
+            () => {},
+          )
+          .finally(() => releaseDeferredSessionForRetire());
+      } else {
+        releaseDeferredSessionForRetire();
+      }
       return;
     }
     state.backend.state = wasStarting ? 'failed' : 'exited';
@@ -7511,65 +7785,86 @@ process.stdout.on('error', (error) => {
   }
 });
 
+function processClientLine(line) {
+  if (line.trim() === '') {
+    return;
+  }
+  let message;
+  try {
+    message = JSON.parse(line);
+  } catch {
+    // Preserve the old proxy behaviour for non-JSON input: pass it through.
+    if (!forwardToBackend(line)) {
+      log('dropped non-JSON client line because the backend is unavailable');
+    }
+    return;
+  }
+  if (message === null || typeof message !== 'object' || Array.isArray(message)) {
+    log('dropped client line that is not a JSON-RPC object');
+    return;
+  }
+  // The answer to the broker's own roots/list probe is a response, and the
+  // backend has no request with this id: it is consumed here, never relayed.
+  if (message.method === undefined && message.id === ROOTS_PROBE_ID) {
+    handleClientRootsAnswer(message);
+    return;
+  }
+  // While the artifact directory is unresolved the backend has not started
+  // yet: buffer every line in arrival order and resolve the directory on the
+  // initialize request, which is where the client states whether it supports
+  // roots at all. The buffer is replayed by beginDeferredStart().
+  // A held start (single-seat engine, busy profile) answers the client itself:
+  // the handshake is synthesized and kept for the replay, the tool list comes
+  // from the cache and every call retries. Buffering here would leave the
+  // client waiting for an initialize that cannot come.
+  if (outputDirUnresolved() && state.hold.active === false && state.profile.pendingCopy === null) {
+    deferredStart.lines.push(line);
+    if (message.method === 'initialize') {
+      noteInitializeRequest(message);
+      beginDeferredStart();
+      return;
+    }
+    const isRequest = typeof message.method === 'string' && message.id !== undefined && message.id !== null;
+    if (isRequest && message.method === 'server/discover') {
+      // A 2026-era client MAY wait for this answer before initialize (#71):
+      // answer it now, keep the line buffered for the backend replay.
+      answerDeferredDiscover(message);
+      return;
+    }
+    if (isRequest) {
+      // No initialize is coming (or this client never sends one): the
+      // plugin-data default is all that can be chosen, and the backend must
+      // start now to answer this request as before.
+      beginDeferredStartWithoutRoots(message.method);
+    }
+    return;
+  }
+  handleClientRequest(message, line);
+}
+
 function attachClientInput() {
   readline
     .createInterface({ input: process.stdin, crlfDelay: Infinity })
     .on('line', (line) => {
-      if (line.trim() === '') {
-        return;
-      }
-      let message;
-      try {
-        message = JSON.parse(line);
-      } catch {
-        // Preserve the old proxy behaviour for non-JSON input: pass it through.
-        if (!forwardToBackend(line)) {
-          log('dropped non-JSON client line because the backend is unavailable');
+      if (copyInFlight !== null && line.trim() !== '') {
+        try {
+          const parsed = JSON.parse(line);
+          if (
+            parsed !== null &&
+            typeof parsed === 'object' &&
+            parsed.method === undefined &&
+            parsed.id === ROOTS_PROBE_ID
+          ) {
+            handleClientRootsAnswer(parsed);
+            return;
+          }
+        } catch {
+          // Queue non-JSON lines in order behind the in-flight copy.
         }
+        copyWaitQueue.push(line);
         return;
       }
-      if (message === null || typeof message !== 'object' || Array.isArray(message)) {
-        log('dropped client line that is not a JSON-RPC object');
-        return;
-      }
-      // The answer to the broker's own roots/list probe is a response, and the
-      // backend has no request with this id: it is consumed here, never relayed.
-      if (message.method === undefined && message.id === ROOTS_PROBE_ID) {
-        handleClientRootsAnswer(message);
-        return;
-      }
-      // While the artifact directory is unresolved the backend has not started
-      // yet: buffer every line in arrival order and resolve the directory on the
-      // initialize request, which is where the client states whether it supports
-      // roots at all. The buffer is replayed by beginDeferredStart().
-      // A held start (single-seat engine, busy profile) answers the client itself:
-      // the handshake is synthesized and kept for the replay, the tool list comes
-      // from the cache and every call retries. Buffering here would leave the
-      // client waiting for an initialize that cannot come.
-      if (outputDirUnresolved() && state.hold.active === false && state.profile.pendingCopy === null) {
-        deferredStart.lines.push(line);
-        if (message.method === 'initialize') {
-          noteInitializeRequest(message);
-          beginDeferredStart();
-          return;
-        }
-        const isRequest =
-          typeof message.method === 'string' && message.id !== undefined && message.id !== null;
-        if (isRequest && message.method === 'server/discover') {
-          // A 2026-era client MAY wait for this answer before initialize (#71):
-          // answer it now, keep the line buffered for the backend replay.
-          answerDeferredDiscover(message);
-          return;
-        }
-        if (isRequest) {
-          // No initialize is coming (or this client never sends one): the
-          // plugin-data default is all that can be chosen, and the backend must
-          // start now to answer this request as before.
-          beginDeferredStartWithoutRoots(message.method);
-        }
-        return;
-      }
-      handleClientRequest(message, line);
+      processClientLine(line);
     })
     .on('close', beginShutdown);
 
@@ -7595,7 +7890,9 @@ function startBackendAtStartup() {
     return;
   }
   if (state.profile.pendingCopy !== null && coldCopyStartNeeded()) {
-    takeColdCopyNow();
+    if (takeColdCopyNowAsync()) {
+      return;
+    }
   }
   if (state.profile.pendingCopy !== null) {
     log(

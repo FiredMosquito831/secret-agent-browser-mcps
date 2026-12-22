@@ -44,6 +44,7 @@ import {
   accountNameError,
   COPY_CONTENTS_IDENTITY,
   copyPlanToTarget,
+  copyPlanToTargetAsync,
   engineLockBlocksStart,
   engineProfileLockMessage,
   EXCLUSION_LABELS,
@@ -253,8 +254,21 @@ export function runProfileCopy({
   pluginRoot = PLUGIN_ROOT,
 } = {}) {
   try {
-    const summary = copyProfile({ engine, from, to, dataDir, dryRun, contents, env, home, pluginRoot });
-    return { ok: true, summary };
+    const prepared = prepareProfileCopy({
+      engine,
+      from,
+      to,
+      dataDir,
+      dryRun,
+      contents,
+      env,
+      home,
+      pluginRoot,
+    });
+    if (!prepared.dryRun) {
+      copyPlanToTarget(prepared.plan, prepared.targetDir, { targetName: prepared.targetName });
+    }
+    return { ok: true, summary: prepared.summary };
   } catch (error) {
     if (error instanceof ProfileCopyError) {
       return { ok: false, error: { code: error.code, message: redactSecrets(error.message) } };
@@ -269,7 +283,48 @@ export function runProfileCopy({
   }
 }
 
-function copyProfile({ engine, from, to, dataDir, dryRun, contents = null, env, home, pluginRoot }) {
+export async function runProfileCopyAsync({
+  engine = DEFAULT_COPY_ENGINE,
+  from,
+  to,
+  dataDir = null,
+  dryRun = false,
+  contents = null,
+  env = process.env,
+  home = homedir(),
+  pluginRoot = PLUGIN_ROOT,
+} = {}) {
+  try {
+    const prepared = prepareProfileCopy({
+      engine,
+      from,
+      to,
+      dataDir,
+      dryRun,
+      contents,
+      env,
+      home,
+      pluginRoot,
+    });
+    if (!prepared.dryRun) {
+      await copyPlanToTargetAsync(prepared.plan, prepared.targetDir, { targetName: prepared.targetName });
+    }
+    return { ok: true, summary: prepared.summary };
+  } catch (error) {
+    if (error instanceof ProfileCopyError) {
+      return { ok: false, error: { code: error.code, message: redactSecrets(error.message) } };
+    }
+    return {
+      ok: false,
+      error: {
+        code: 'copy-failed',
+        message: redactSecrets(`The profile copy failed: ${error?.message ?? String(error)}`),
+      },
+    };
+  }
+}
+
+function prepareProfileCopy({ engine, from, to, dataDir, dryRun, contents = null, env, home, pluginRoot }) {
   const engineId = nonEmptyString(engine) ? engine.trim() : DEFAULT_COPY_ENGINE;
   const configuration = loadEngineConfiguration({
     enginesDir: path.join(pluginRoot, 'engines'),
@@ -437,7 +492,10 @@ function copyProfile({ engine, from, to, dataDir, dryRun, contents = null, env, 
   const requestedContents = contentsResolution.mode;
   const effectiveContents =
     requestedContents === COPY_CONTENTS_IDENTITY && descriptor === null ? 'full' : requestedContents;
-  const fullPlan = planCopy(sourceDir, { engineLockFile });
+  const fullPlan = planCopy(sourceDir, {
+    engineLockFile,
+    identityKeep: effectiveContents === COPY_CONTENTS_IDENTITY ? descriptor.keep : null,
+  });
   const plan =
     effectiveContents === COPY_CONTENTS_IDENTITY
       ? restrictPlanToIdentity(fullPlan, descriptor.keep)
@@ -497,12 +555,7 @@ function copyProfile({ engine, from, to, dataDir, dryRun, contents = null, env, 
             error: engineLock.error === null ? null : redactSecrets(engineLock.error),
           },
   };
-  if (dryRun) {
-    return summary;
-  }
-
-  copyPlanToTarget(plan, targetDir, { targetName });
-  return summary;
+  return { dryRun, plan, targetDir, targetName, summary };
 }
 
 // The label for one exclusion rule, including the pseudo-rule the identity tier
@@ -808,7 +861,7 @@ export function parseArguments(argv) {
   return { options, errors };
 }
 
-function main(argv) {
+async function main(argv) {
   const { options, errors } = parseArguments(argv);
   if (options.help) {
     process.stdout.write(USAGE);
@@ -845,7 +898,7 @@ function main(argv) {
     }
     return;
   }
-  const result = runProfileCopy({
+  const result = await runProfileCopyAsync({
     engine: options.engine,
     from: options.from,
     to: options.to,
