@@ -19,7 +19,6 @@
 // source build, and a tree without our marker is never used, overwritten or
 // removed. Node's recursive removal deletes junction entries, not their targets.
 
-import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   closeSync,
@@ -42,11 +41,12 @@ import {
   writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
+import { defaultProcessInfoBatch, isCamoufoxLauncherCommandLine, isNodeProcessName } from './reap.mjs';
 
 export const OVERLAY_ROOT_NAME = 'camoufox-overlay';
 export const OVERLAY_MARKER_FILENAME = 'overlay.json';
 export const OVERLAY_MARKER_VERSION = 1;
-export const OVERLAY_FORMAT = 3;
+export const OVERLAY_FORMAT = 4;
 export const OVERLAY_ENGINE = 'camoufox';
 export const OVERLAY_DISTRIBUTION_DIR = 'distribution';
 export const OVERLAY_SOURCE_POLICY_PARTS = Object.freeze(['distribution', 'policies.json']);
@@ -618,58 +618,107 @@ function livePid(pid) {
 // processes (chrome, node, conhost, system services), and pid-liveness alone
 // then reports the overlay "in use" forever (observed 2026-12-13: 449 stale
 // leases, 19 live-but-unrelated pids, overlay permanently blocked). The
-// command line is the identity check; an unknown kind returns null and the
-// caller fails closed (keeps the lease). Non-Windows has no such probe: the
+// command line is the identity check; when an elevated/SYSTEM process returns
+// an empty CommandLine, a clearly non-node image name still proves the pid was
+// recycled (same safe rule as reap.mjs). Any unknown probe returns null and
+// the caller fails closed (keeps the lease). Non-Windows has no such probe: the
 // overlay itself is Windows-only, so pid liveness remains the rule there.
 const PROCESS_KIND_TTL_MS = 5000;
 const processKindCache = new Map();
-function defaultProcessKind(pid) {
-  if (process.platform !== 'win32' || !Number.isInteger(pid) || pid < 1) return null;
-  const now = Date.now();
-  const cached = processKindCache.get(pid);
-  if (cached !== undefined && now - cached.at < PROCESS_KIND_TTL_MS) {
-    return cached.kind;
+
+export function classifyOverlayProcessInfo(info) {
+  if (info === null || typeof info !== 'object') {
+    return null;
   }
-  let kind = null;
-  try {
-    const filter = `ProcessId=${pid}`;
-    const out = execFileSync(
-      'powershell.exe',
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        `(Get-CimInstance Win32_Process -Filter "${filter}").CommandLine`,
-      ],
-      { encoding: 'utf8', timeout: 8000, windowsHide: true },
-    );
-    const commandLine = String(out ?? '');
-    if (commandLine) kind = commandLine.includes('launch-camoufox') ? 'launcher' : 'other';
-  } catch {
-    kind = null;
+  const commandLine = typeof info.commandLine === 'string' ? info.commandLine : '';
+  if (commandLine !== '') {
+    return isCamoufoxLauncherCommandLine(commandLine) ? 'launcher' : 'other';
   }
-  processKindCache.set(pid, { kind, at: now });
-  return kind;
+  return isNodeProcessName(info.name) === false ? 'other' : null;
 }
 
-function classifyOverlayLease(file, pidAlive, processKind) {
-  const lease = readJsonFile(file);
-  if (lease?.engine !== OVERLAY_ENGINE || !Number.isInteger(lease?.pid) || lease.pid < 1) {
-    return 'stale';
+function makeProcessKindLookup(pids, processKind) {
+  if (processKind !== defaultProcessKind) {
+    return processKind;
   }
-  if (lease.pid === process.pid) {
-    return 'live';
+  if (process.platform !== 'win32') {
+    return () => null;
   }
-  if (!pidAlive(lease.pid)) {
-    return 'stale';
+  const now = Date.now();
+  const uncached = [];
+  const seen = new Set();
+  for (const pid of pids) {
+    if (!Number.isInteger(pid) || pid < 1 || pid === process.pid || seen.has(pid)) {
+      continue;
+    }
+    seen.add(pid);
+    const cached = processKindCache.get(pid);
+    if (cached === undefined || now - cached.at >= PROCESS_KIND_TTL_MS) {
+      uncached.push(pid);
+    }
   }
-  let kind = null;
+  if (uncached.length > 0) {
+    const batch = defaultProcessInfoBatch(uncached);
+    for (const pid of uncached) {
+      const info = batch.get(pid) ?? null;
+      processKindCache.set(pid, { kind: classifyOverlayProcessInfo(info), at: now });
+    }
+  }
+  return (pid) => {
+    if (!Number.isInteger(pid) || pid < 1) {
+      return null;
+    }
+    return processKindCache.get(pid)?.kind ?? null;
+  };
+}
+
+function defaultProcessKind(pid) {
+  return makeProcessKindLookup([pid], defaultProcessKind)(pid);
+}
+
+function collectOverlayLeaseStates(target, pidAlive, processKind) {
+  let names;
   try {
-    kind = processKind(lease.pid);
+    names = readdirSync(target);
   } catch {
-    kind = null;
+    return [];
   }
-  return kind === 'other' ? 'stale' : 'live';
+  const results = [];
+  const pending = [];
+  for (const name of names) {
+    if (!/^\.session-\d+\.json$/u.test(name)) continue;
+    const file = path.join(target, name);
+    const lease = readJsonFile(file);
+    if (lease?.engine !== OVERLAY_ENGINE || !Number.isInteger(lease?.pid) || lease.pid < 1) {
+      results.push({ name, file, state: 'stale' });
+      continue;
+    }
+    if (lease.pid === process.pid) {
+      results.push({ name, file, state: 'live' });
+      continue;
+    }
+    if (!pidAlive(lease.pid)) {
+      results.push({ name, file, state: 'stale' });
+      continue;
+    }
+    pending.push({ name, file, pid: lease.pid });
+  }
+  if (pending.length > 0) {
+    const lookup = makeProcessKindLookup(
+      pending.map((entry) => entry.pid),
+      processKind,
+    );
+    for (const entry of pending) {
+      let kind = null;
+      try {
+        kind = lookup(entry.pid);
+      } catch {
+        kind = null;
+      }
+      results.push({ name: entry.name, file: entry.file, state: kind === 'other' ? 'stale' : 'live' });
+    }
+  }
+  return results;
 }
 
 // Read-only classification of overlay lease files (used by status/capabilities
@@ -677,19 +726,11 @@ function classifyOverlayLease(file, pidAlive, processKind) {
 export function countLiveLeases(target, pidAlive = livePid, processKind = defaultProcessKind) {
   const stale = [];
   const kept = [];
-  let names;
-  try {
-    names = readdirSync(target);
-  } catch {
-    return { stale, kept };
-  }
-  for (const name of names) {
-    if (!/^\.session-\d+\.json$/u.test(name)) continue;
-    const state = classifyOverlayLease(path.join(target, name), pidAlive, processKind);
-    if (state === 'stale') {
-      stale.push(name);
+  for (const entry of collectOverlayLeaseStates(target, pidAlive, processKind)) {
+    if (entry.state === 'stale') {
+      stale.push(entry.name);
     } else {
-      kept.push(name);
+      kept.push(entry.name);
     }
   }
   return { stale, kept };
@@ -703,30 +744,21 @@ export function countLiveLeases(target, pidAlive = livePid, processKind = defaul
 export function pruneStaleLeases(target, pidAlive = livePid, processKind = defaultProcessKind) {
   const removed = [];
   const kept = [];
-  let names;
-  try {
-    names = readdirSync(target);
-  } catch {
-    return { removed, kept };
-  }
-  for (const name of names) {
-    if (!/^\.session-\d+\.json$/u.test(name)) continue;
-    const file = path.join(target, name);
-    const stale = classifyOverlayLease(file, pidAlive, processKind) === 'stale';
-    if (!stale) {
-      kept.push(name);
+  for (const entry of collectOverlayLeaseStates(target, pidAlive, processKind)) {
+    if (entry.state !== 'stale') {
+      kept.push(entry.name);
       continue;
     }
     try {
-      rmSync(file, { force: true });
-      if (!existsSync(file)) {
-        removed.push(name);
+      rmSync(entry.file, { force: true });
+      if (!existsSync(entry.file)) {
+        removed.push(entry.name);
         continue;
       }
     } catch {
       // Fall through: an unremovable lease is kept and still fails closed.
     }
-    kept.push(name);
+    kept.push(entry.name);
   }
   return { removed, kept };
 }

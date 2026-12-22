@@ -187,6 +187,14 @@ interface OverlayModule {
     failed: { name: string; reason: string }[];
   };
   cleanStaleTemps(options: Record<string, unknown>): { removed: string[] };
+  classifyOverlayProcessInfo(
+    info: { name?: string; commandLine?: string } | null,
+  ): 'launcher' | 'other' | null;
+  countLiveLeases(
+    target: string,
+    pidAlive?: (pid: number) => boolean,
+    processKind?: (pid: number) => string | null,
+  ): { stale: string[]; kept: string[] };
   pruneStaleLeases(
     target: string,
     pidAlive?: (pid: number) => boolean,
@@ -467,7 +475,7 @@ describe('password_manager in the shipped manifests', () => {
         version: string;
         userConfig: Record<string, { type?: string; default?: unknown; description?: string }>;
       };
-      expect(plugin.version).toBe('2.31.7');
+      expect(plugin.version).toBe('2.31.8');
       const setting = plugin.userConfig.password_manager;
       expect(setting, `${name} declares password_manager`).toBeDefined();
       expect(setting.type).toBe('boolean');
@@ -550,7 +558,7 @@ describe('password_manager in the shipped manifests', () => {
       expect(readme).toContain('search.json.mozlz4');
     }
     expect(readFileSync(path.join(universalDir, 'README.md'), 'utf8')).toContain('native-unavailable');
-    expect(readFileSync(path.join(camoufoxDir, 'README.md'), 'utf8')).toContain('**2.31.7**');
+    expect(readFileSync(path.join(camoufoxDir, 'README.md'), 'utf8')).toContain('**2.31.8**');
   });
 });
 
@@ -3600,7 +3608,11 @@ describe('2.30.0 hardening regressions', () => {
         '    z.writestr("modules/juggler/content/main.js", "Services.scriptloader.loadSubScript(\'resource://gre/modules/juggler/SimpleChannel.js\');\\nServices.scriptloader.loadSubScript(\'resource://gre/modules/juggler/content/Runtime.js\');\\n")',
         '    z.writestr("modules/juggler/components/Juggler.js", "Services.scriptloader.loadSubScript(\'resource://gre/modules/juggler/SimpleChannel.js\');\\n")',
         '    z.writestr("modules/juggler/TargetRegistry.js", target_registry + "\\n")',
-        '    z.writestr("other.txt", "unchanged")',
+        '    info = zipfile.ZipInfo("other.txt", date_time=(2010, 1, 1, 0, 0, 0))',
+        '    info.create_system = 3',
+        '    info.compress_type = zipfile.ZIP_DEFLATED',
+        '    info.external_attr = 0o100644 << 16',
+        '    z.writestr(info, "unchanged-raw-stream-payload-" * 20)',
         '',
       ].join('\n'),
     );
@@ -3616,8 +3628,17 @@ describe('2.30.0 hardening regressions', () => {
     writeFileSync(
       verifyScript,
       [
-        'import sys, zipfile',
-        'with zipfile.ZipFile(sys.argv[1], "r") as z:',
+        'import struct, sys, zipfile',
+        'def raw_payload(path, member):',
+        '    with zipfile.ZipFile(path, "r") as z:',
+        '        info = z.getinfo(member)',
+        '        with open(path, "rb") as f:',
+        '            f.seek(info.header_offset)',
+        '            lh = f.read(30)',
+        '            nlen, elen = struct.unpack("<HH", lh[26:30])',
+        '            f.read(nlen + elen)',
+        '            return info, f.read(info.compress_size)',
+        'with zipfile.ZipFile(sys.argv[2], "r") as z:',
         '    m = z.read("modules/juggler/content/main.js").decode()',
         '    j = z.read("modules/juggler/components/Juggler.js").decode()',
         '    tr = z.read("modules/juggler/TargetRegistry.js").decode()',
@@ -3629,13 +3650,26 @@ describe('2.30.0 hardening regressions', () => {
         'assert "Services.dirsvc.get(\'ProfD\', Ci.nsIFile)" in tr',
         'assert "getZOrderDOMWindowEnumerator" in tr',
         'assert "getEnumerator(\'navigator:browser\')" in tr',
+        'assert "win.PrivateBrowsingUtils?.isWindowPrivate?.(win)" in tr',
+        'assert "existingWindow.closed || tab.closing || !tab.linkedBrowser" in tr',
+        'assert "tab.addEventListener?.(\'TabClose\', onTabClose, { once: true })" in tr',
+        'assert "existingWindow.addEventListener?.(\'unload\', onWinUnload, { once: true })" in tr',
+        'assert "helper.awaitEvent(this, TargetRegistry.Events.TargetCreated).then(" in tr',
         'assert "existingWindow.gBrowser.addTab(\'about:blank\'" in tr',
         'assert "Services.ww.openWindow(null, AppConstants.BROWSER_CHROME_URL" in tr',
-        'assert o == "unchanged"',
+        'assert o == "unchanged-raw-stream-payload-" * 20',
+        'src_info, src_raw = raw_payload(sys.argv[1], "other.txt")',
+        'dst_info, dst_raw = raw_payload(sys.argv[2], "other.txt")',
+        'assert src_info.create_system == dst_info.create_system == 3',
+        'assert src_info.compress_type == dst_info.compress_type == zipfile.ZIP_DEFLATED',
+        'assert src_info.external_attr == dst_info.external_attr',
+        'assert src_info.date_time == dst_info.date_time == (2010, 1, 1, 0, 0, 0)',
+        'assert src_raw == dst_raw',
         '',
       ].join('\n'),
     );
-    const verify = spawnSync(python, ['-I', verifyScript, dstOmni], { encoding: 'utf8' });
+    const verify = spawnSync(python, ['-I', verifyScript, srcOmni, dstOmni], { encoding: 'utf8' });
+    expect(verify.stderr).toBe('');
     expect(verify.status).toBe(0);
 
     const second = spawnSync(python, ['-I', bootstrap, 'patch-omni', dstOmni, secondOmni], {
@@ -3644,8 +3678,100 @@ describe('2.30.0 hardening regressions', () => {
     expect(second.status).toBe(0);
     expect(JSON.parse(second.stdout.trim())).toEqual({ patched: false, changed: 0 });
     expect(existsSync(secondOmni)).toBe(false);
-    expect(overlays.OVERLAY_FORMAT).toBe(3);
+    expect(overlays.OVERLAY_FORMAT).toBe(4);
   });
+
+  it('camoufox-overlay classifies empty-CommandLine recycled PIDs safely (2.31.8)', () => {
+    expect(
+      overlays.classifyOverlayProcessInfo({
+        name: 'node.exe',
+        commandLine: 'node.exe C:\\plugin\\launch-camoufox.mjs',
+      }),
+    ).toBe('launcher');
+    expect(
+      overlays.classifyOverlayProcessInfo({
+        name: 'node.exe',
+        commandLine: 'node.exe C:\\other\\worker.mjs',
+      }),
+    ).toBe('other');
+    expect(
+      overlays.classifyOverlayProcessInfo({
+        name: 'svchost.exe',
+        commandLine: '',
+      }),
+    ).toBe('other');
+    expect(
+      overlays.classifyOverlayProcessInfo({
+        name: 'node.exe',
+        commandLine: '',
+      }),
+    ).toBeNull();
+    expect(
+      overlays.classifyOverlayProcessInfo({
+        name: '',
+        commandLine: '',
+      }),
+    ).toBeNull();
+    expect(overlays.classifyOverlayProcessInfo(null)).toBeNull();
+  });
+
+  it.runIf(process.platform === 'win32')(
+    'camoufox-overlay batches defaultProcessInfoBatch across live lease PIDs (2.31.8)',
+    async () => {
+      const root = tempRoot('overlay-batch-');
+      const leaseDir = path.join(root, 'overlay');
+      mkdirSync(leaseDir, { recursive: true });
+      const overlayCopy = path.join(root, 'camoufox-overlay.mjs');
+      const reapStub = path.join(root, 'reap.mjs');
+      writeFileSync(
+        overlayCopy,
+        readFileSync(path.join(repoRoot, 'shared', 'core', 'lib', 'camoufox-overlay.mjs'), 'utf8'),
+      );
+      writeFileSync(
+        reapStub,
+        [
+          'export const calls = [];',
+          'export function isCamoufoxLauncherCommandLine(cmd) {',
+          '  return typeof cmd === "string" && cmd.toLowerCase().includes("launch-camoufox");',
+          '}',
+          'export function isNodeProcessName(name) {',
+          '  if (typeof name !== "string" || name.trim() === "") return null;',
+          '  const lower = name.trim().toLowerCase();',
+          '  return lower === "node.exe" || lower === "node";',
+          '}',
+          'export function defaultProcessInfoBatch(pids) {',
+          '  calls.push([...pids]);',
+          '  const map = new Map();',
+          '  map.set(9101, { name: "svchost.exe", commandLine: "" });',
+          '  map.set(9102, { name: "node.exe", commandLine: "" });',
+          '  map.set(9103, { name: "node.exe", commandLine: "node.exe launch-camoufox.mjs" });',
+          '  map.set(9104, { name: "chrome.exe", commandLine: "chrome.exe --type=renderer" });',
+          '  return map;',
+          '}',
+          '',
+        ].join('\n'),
+      );
+      for (const pid of [9101, 9102, 9103, 9104, 9105]) {
+        writeFileSync(
+          path.join(leaseDir, `.session-${pid}.json`),
+          JSON.stringify({ engine: 'camoufox', pid }),
+        );
+      }
+      const { pathToFileURL } = await import('node:url');
+      const stubReap = (await import(pathToFileURL(reapStub).href)) as { calls: number[][] };
+      const stubOverlay = (await import(pathToFileURL(overlayCopy).href)) as OverlayModule;
+      const counted = stubOverlay.countLiveLeases(leaseDir, () => true);
+      expect(stubReap.calls).toHaveLength(1);
+      expect(stubReap.calls[0].sort()).toEqual([9101, 9102, 9103, 9104, 9105]);
+      expect(counted.stale.sort()).toEqual(['.session-9101.json', '.session-9104.json']);
+      expect(counted.kept.sort()).toEqual(['.session-9102.json', '.session-9103.json', '.session-9105.json']);
+      const pruned = stubOverlay.pruneStaleLeases(leaseDir, () => true);
+      // Warm 5 s TTL cache avoids a second PowerShell query.
+      expect(stubReap.calls).toHaveLength(1);
+      expect(pruned.removed.sort()).toEqual(['.session-9101.json', '.session-9104.json']);
+      expect(pruned.kept.sort()).toEqual(['.session-9102.json', '.session-9103.json', '.session-9105.json']);
+    },
+  );
 
   it('camoufox_entry patches browser_tabs with target enum, sentinel lifecycle, lock, and startup cleanup', () => {
     const root = tempRoot('tabs-target-');
