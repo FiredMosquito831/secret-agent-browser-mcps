@@ -365,3 +365,39 @@ describe('disposable copy self-deletion on close (2.31.6)', () => {
     }
   });
 });
+
+describe('tools/list after close-retirement (2.31.7)', () => {
+  it('keeps returning the full tool list (not meta-only) after retiredForClose', async () => {
+    const root = tempRoot('retire-tools-list-');
+    const dataDir = path.join(root, 'data');
+    const profileDir = path.join(root, 'profile');
+    mkdirSync(dataDir, { recursive: true });
+    mkdirSync(profileDir, { recursive: true });
+    const pluginDir = createStubPlugin(root);
+    const session = startBroker(pluginDir, dataDir, profileDir);
+
+    await session.request('initialize', {
+      protocolVersion: '2025-06-18',
+      capabilities: {},
+      clientInfo: { name: 'test', version: '0.0.0' },
+    });
+    const before = await session.request('tools/list', {});
+    const beforeNames = ((before.result as { tools?: { name: string }[] } | undefined)?.tools ?? []).map(
+      (tool) => tool.name,
+    );
+    expect(beforeNames).toContain('browser_navigate');
+    expect(beforeNames).toContain('browser_close');
+
+    // Close browser and wait past the 2000 ms retire timer.
+    await session.request('tools/call', { name: 'browser_close', arguments: {} });
+    await new Promise((resolve) => setTimeout(resolve, 2600));
+    expect(session.stderr()).toContain('retiring launcher');
+
+    const after = await session.request('tools/list', {});
+    const afterNames = ((after.result as { tools?: { name: string }[] } | undefined)?.tools ?? []).map(
+      (tool) => tool.name,
+    );
+    expect(afterNames).toEqual(beforeNames);
+    expect(afterNames.length).toBeGreaterThan(3);
+  });
+});

@@ -331,7 +331,9 @@ export function createOverlay(options) {
     patchOmni = null,
     freeBytes = availableBytes,
     minFreeBytes = OVERLAY_FREE_SPACE_MARGIN_BYTES,
+    log = () => {},
   } = options;
+  const emitLog = typeof log === 'function' ? log : () => {};
   const plan = planOverlay(sourceDir);
   mkdirSync(tempDir, { recursive: true });
   const distributionSource = path.join(sourceDir, OVERLAY_DISTRIBUTION_DIR);
@@ -373,11 +375,11 @@ export function createOverlay(options) {
         if (patchOmni(source, destination) === true && existsSync(destination)) {
           patched = true;
         } else {
-          log('camoufox overlay: omni.ja patch hook declined to patch; falling back to stock omni.ja');
+          emitLog('camoufox overlay: omni.ja patch hook declined to patch; falling back to stock omni.ja');
         }
       } catch (patchError) {
         patched = false;
-        log(
+        emitLog(
           `camoufox overlay: omni.ja patch failed (${patchError?.message ?? String(patchError)}); falling back to stock omni.ja`,
         );
       }

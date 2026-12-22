@@ -321,7 +321,7 @@ describe('identity_mode in the shipped manifests', () => {
       expect(setting.description).toContain('.camoufox-identity.json');
       expect(setting.description).toContain('random');
       expect(setting.description).toContain('isolated');
-      expect(plugin.version).toBe('2.31.6');
+      expect(plugin.version).toBe('2.31.7');
     }
     const universal = JSON.parse(
       readFileSync(path.join(universalDir, '.claude-plugin', 'plugin.json'), 'utf8'),
@@ -654,6 +654,47 @@ describe('broker reporting and instructions', () => {
     expect(payload.profileIsolation).toBe('copy-keep');
     expect(payload.identitySource).toBe('profile-file');
     expect(payload.identityFile).toContain(`${path.sep}.sessions${path.sep}`);
+  });
+
+  it('reports the session copy identity file once a session-mode copy is created', async () => {
+    const root = tempRoot('identity-session-');
+    const plugin = createStubPlugin(root);
+    const dataDir = path.join(root, 'data');
+    const baseFile = writeIdentity(dataDir, storedIdentity());
+
+    // First session warms the tool cache on this dataDir (cold start takes the copy immediately).
+    const seed = startBroker({ pluginDir: plugin, dataDir, engine: 'camoufox', isolation: 'session' });
+    await initialize(seed);
+    await seed.request('tools/list', {});
+    const seeded = await capabilities(seed);
+    const seededCopy = seeded.profileCopy as { sessionDir?: string } | undefined;
+    expect(seededCopy?.sessionDir).toBeTruthy();
+    expect(seeded.identityFile).toBe(path.join(seededCopy?.sessionDir ?? '', '.camoufox-identity.json'));
+    expect(seeded.identityCreatedAt).toBe('2026-10-26T01:02:03Z');
+    await seed.close();
+
+    // Second session starts warm (lazy copy not yet taken).
+    const session = startBroker({ pluginDir: plugin, dataDir, engine: 'camoufox', isolation: 'session' });
+    await initialize(session);
+    const before = await capabilities(session);
+    expect(before.profileIsolation).toBe('session');
+    expect(before.identitySource).toBe('profile-file');
+    expect(before.identityFile).toContain(`${path.sep}.sessions${path.sep}`);
+    expect(before.identityFile).not.toBe(baseFile);
+    expect(before.identityCreatedAt).toBeNull();
+
+    // First browser action creates the session copy carrying .camoufox-identity.json.
+    await session.request('tools/call', {
+      name: 'browser_navigate',
+      arguments: { url: 'http://127.0.0.1:9/' },
+    });
+    const after = await capabilities(session);
+    const copy = after.profileCopy as { sessionDir?: string } | undefined;
+    expect(copy?.sessionDir).toBeTruthy();
+    const expected = path.join(copy?.sessionDir ?? '', '.camoufox-identity.json');
+    expect(after.identityFile).toBe(expected);
+    expect(after.identityCreatedAt).toBe('2026-10-26T01:02:03Z');
+    expect(readFileSync(expected, 'utf8')).toBe(readFileSync(baseFile, 'utf8'));
   });
 
   it('says the setting is inert on engine that cannot pin', async () => {

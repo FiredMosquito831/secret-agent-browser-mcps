@@ -543,4 +543,34 @@ describe('document safety', () => {
     expect(read.settings).toEqual({});
     expect(readdirSync(path.join(dir, 'settings.d'))).toEqual(before);
   });
+
+  it('defaults all 7 unset tools_* group switches to true while keeping geoip_proxy_match false', () => {
+    const dir = root();
+    const result = resolve({ STEALTH_DATA_DIR: dir }, dir);
+    for (const key of [
+      'tools_vision',
+      'tools_pdf',
+      'tools_devtools',
+      'tools_storage',
+      'tools_network',
+      'tools_testing',
+      'tools_config',
+    ]) {
+      expect({ key, entry: result.report[key] }).toEqual({
+        key,
+        entry: {
+          level: 'default',
+          source: 'default',
+          value: true,
+          skipped: [],
+        },
+      });
+    }
+    expect(result.report.geoip_proxy_match).toEqual({
+      level: 'default',
+      source: 'default',
+      value: false,
+      skipped: [],
+    });
+  });
 });

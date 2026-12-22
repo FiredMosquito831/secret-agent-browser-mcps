@@ -544,6 +544,14 @@ function validatorFor(key, { env, engine, profiles }) {
     case 'tools_network':
     case 'tools_testing':
     case 'tools_config':
+      return (raw) =>
+        adaptLauncher(
+          resolveBooleanSetting(raw, {
+            name: key,
+            envName: SETTINGS_ENV_NAMES[key],
+            safe: true,
+          }),
+        );
     case 'geoip_proxy_match':
       return (raw) =>
         adaptLauncher(

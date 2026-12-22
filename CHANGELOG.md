@@ -8,6 +8,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Overlay `patchOmni` fallback crash, document-settings parity, `tools/list` after close-retire, and `session` identity diagnostics (plugins **2.31.7**, installer **1.5.7**):
+  - `shared/core/lib/camoufox-overlay.mjs` & `shared/core/lib/password-manager.mjs`: accept `log = () => {}` (guarded with `typeof log === 'function'`) in `createOverlay()` and forward `log` from `password-manager.mjs` so `patchOmni` returning `false` or throwing logs cleanly and falls back to stock `omni.ja` instead of crashing with `ReferenceError: log is not defined`.
+  - `shared/core/broker.mjs`: read `STEALTH_ACCOUNT`, `CLOAK_DISABLED_TOOLS`, `profileArgument.env` (`CAMOUFOX_PROFILE`), `CLOAK_TOOL_GROUP_*` (used in `toolCacheKey` surface hashes), and `runtimeStatusFields` / `runtimeErrorHint` (`KAMELEO_ENDPOINT`) from the document-merged `settingsEnv` instead of raw `process.env`.
+  - `shared/core/lib/settings-precedence.mjs`: change `safe` default from `false` to `true` for all 7 `tools_*` group switches in `validatorFor()`, matching every launcher's runtime default (`geoip_proxy_match` remains `safe: false`).
+  - `shared/core/broker.mjs`: when `state.backend.retiredForClose` is `true`, answer `tools/list` with the active in-memory tool list (or cached held list via `sendHeldToolList`) instead of falling through to meta-only.
+  - `shared/core/broker.mjs`: include `sessionMode` alongside `copyMode` in `identityProfileDirForStart()` and `identityFacts()` so `session` mode inspects the session copy's `.camoufox-identity.json` (and `passwordStoreState()` falls back to `baseDir` before the lazy copy exists).
+
 - Faster `identity` profile copies and disposable `copy` self-deletion on close (plugins **2.31.6**, installer **1.5.6**):
   - `shared/core/lib/profile.mjs`: replaced recursive `matchSegments` hot path inside `compileIdentityPattern` / `identityKeepIndex` with precompiled anchored case-insensitive `RegExp`s (exact same segment semantics: `*` = `[^/]+`, `**` = zero or more segments, literal matching otherwise).
   - `shared/core/lib/profile.mjs`: extended `planCopy(sourceDir, { engineLockFile, identityKeep })` to skip recursing into directories that cannot contain any match (or SQLite `-wal` companion) and skip `statSync` on non-matching files when `identityKeep` is provided; `identityKeep = null` (default, `full`, `copy-keep`) remains byte-identical. Updated `broker.mjs` and `scripts/profile-copy.mjs` to pass `identityKeep` for `identity` copies.
