@@ -258,6 +258,7 @@ function startBroker(options: BrokerOptions): BrokerSession {
     'CLOAK_PLAYWRIGHT_MCP_HUMANIZE',
     'CLOAK_PLAYWRIGHT_MCP_HUMAN_PRESET',
     'CLOAK_PLAYWRIGHT_MCP_RELEASE_CHANNEL',
+    'CLOAK_PLAYWRIGHT_MCP_GEOIP_PROXY_MATCH',
   ]) {
     delete childEnv[name];
   }
@@ -423,6 +424,7 @@ describe('launcher settings write the documented safe branch (2.21.0)', () => {
     humanize: 'true',
     human_preset: 'default',
     release_channel: 'stable',
+    geoip_proxy_match: 'false',
     proxy_server: 'http://proxy.example:8080',
     proxy_bypass: 'localhost',
     engine_version: '1.2.3',
@@ -499,6 +501,33 @@ describe('launcher settings write the documented safe branch (2.21.0)', () => {
     }
   });
 
+  it('geoip_proxy_match stays false quietly when unset and warns on placeholder or unknown values (2.31.10)', () => {
+    for (const name of LAUNCHER_CASES) {
+      const raw =
+        name === 'placeholder'
+          ? placeholders.geoip_proxy_match
+          : name === 'unknown'
+            ? 'sometimes'
+            : CASES[name];
+      const { values, report, notes } = resolveOne('launch.mjs', 'geoip_proxy_match', raw);
+      expect(values.geoip_proxy_match, `geoip_proxy_match ${name}`).toBe(false);
+      expect(report.geoip_proxy_match.source, `geoip_proxy_match ${name}`).toBe('default');
+      const supplied = name !== 'unset' && name !== 'empty';
+      expect(notes.length, `geoip_proxy_match ${name} notes`).toBe(supplied ? 1 : 0);
+      expect(typeof report.geoip_proxy_match.note === 'string', `geoip_proxy_match ${name} note`).toBe(
+        supplied,
+      );
+    }
+    const enabled = resolveOne('launch.mjs', 'geoip_proxy_match', 'true');
+    expect(enabled.values.geoip_proxy_match).toBe(true);
+    expect(enabled.report.geoip_proxy_match).toEqual({ value: true, source: 'setting' });
+    expect(enabled.notes).toEqual([]);
+    const disabled = resolveOne('launch.mjs', 'geoip_proxy_match', 'false');
+    expect(disabled.values.geoip_proxy_match).toBe(false);
+    expect(disabled.report.geoip_proxy_match).toEqual({ value: false, source: 'setting' });
+    expect(disabled.notes).toEqual([]);
+  });
+
   it('an unsubstituted placeholder is unset for every optional launcher value', () => {
     const optional = [
       ['launch.mjs', 'proxy_server'],
@@ -540,12 +569,14 @@ describe('launcher settings write the documented safe branch (2.21.0)', () => {
     expect(env.CLOAK_PLAYWRIGHT_MCP_HUMANIZE).toBe('true');
     expect(env.CLOAK_PLAYWRIGHT_MCP_HUMAN_PRESET).toBe('default');
     expect(env.CLOAK_PLAYWRIGHT_MCP_RELEASE_CHANNEL).toBe('stable');
+    expect(env.CLOAK_PLAYWRIGHT_MCP_GEOIP_PROXY_MATCH).toBe('false');
     expect(written).toEqual([]);
     const unset = launcherSettings.applyLauncherSettings({}, 'launch.mjs', (message) =>
       written.push(message),
     );
     expect(unset.PLAYWRIGHT_MCP_HEADLESS).toBe('false');
     expect(unset.CLOAK_PLAYWRIGHT_MCP_HUMANIZE).toBe('true');
+    expect(unset.CLOAK_PLAYWRIGHT_MCP_GEOIP_PROXY_MATCH).toBe('false');
     // One line each for the two settings whose engine default differs.
     expect(written).toHaveLength(2);
   });
@@ -574,10 +605,6 @@ describe('every userConfig key has a documented row (a new key cannot be added s
     tools_network: { suite: 'plugin-kameleo.test.ts', why: 'the wider surface is the safe branch' },
     tools_testing: { suite: 'plugin-kameleo.test.ts', why: 'the wider surface is the safe branch' },
     tools_config: { suite: 'plugin-kameleo.test.ts', why: 'the wider surface is the safe branch' },
-    geoip_proxy_match: {
-      suite: 'config.test.ts',
-      why: 'the bridge reads anything that is not true/1 as off, and off is the safe branch',
-    },
     disabled_tools: { suite: 'plugin-broker-status-honesty.test.ts', why: 'unknown names are no-ops' },
     account: {
       suite: 'plugin-account.test.ts',

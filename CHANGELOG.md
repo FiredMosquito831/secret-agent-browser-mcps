@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- Identity copy tuning and honest `geoip_proxy_match` reporting for Cloak launcher diagnostics (plugins **2.31.10**, installer **1.5.11**):
+  - `shared/core/lib/profile.mjs`: added `cachestorage` and `scriptcache` to `CACHE_NAMES` so Chromium `Default/Service Worker/CacheStorage` and `Default/Service Worker/ScriptCache` (regenerable caches/bytecode) are excluded from both `identity` and `full` copies while Service Worker `Database` and other identity state stay intact; updated `identityCopy.notes` in `cloak.json` and `playwright.json`.
+  - `plugins/cloakbrowser/engines/camoufox.json` (synced to `plugins/camoufox/engines/camoufox.json`): added `extension-settings.json` and `containers.json` to `identityCopy.keep`, and replaced `storage/default/*/.metadata*` with explicit `storage/default/*/.metadata` and `storage/default/*/.metadata-v2` (closing the whole-segment glob gap without changing glob semantics); updated `identityCopy.notes`.
+  - `shared/core/lib/launcher-settings.mjs`: added `geoip_proxy_match` (`CLOAK_PLAYWRIGHT_MCP_GEOIP_PROXY_MATCH`) to `LAUNCHER_SETTINGS['launch.mjs']` and `LAUNCHER_SETTING_ENV` (boolean safe branch `false`, optional `unsetNote: null` so default starts stay quiet) so `browser_capabilities.launcherSettings` reports it on Cloak; `geoip_proxy_match` stays in `camoufox.json`'s `ignoredSettings`.
+
 ### Added
 
 - Explicit `--prune-previous` (with optional `--keep <N>`) for retained `copy-keep` `.previous-*` profile trees, and harness-neutral `"restart the MCP server"` wording in `shared/core/` (plugins **2.31.9**, installer **1.5.10**):

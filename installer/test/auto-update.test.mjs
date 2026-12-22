@@ -1011,7 +1011,7 @@ test('a spawned shim auto-updates then starts the new broker; a second start is 
     );
     assert.equal(installed.code, 0, installed.out);
     const oldCurrent = await readJsonFile(join(tree.dataRoot, 'current.json'));
-    assert.equal(oldCurrent.pluginVersion, '2.31.9');
+    assert.equal(oldCurrent.pluginVersion, '2.31.10');
     const candidate = await makeCandidate({
       version: '9.0.0',
       pluginVersion: '9.0.0',
@@ -1037,7 +1037,7 @@ test('a spawned shim auto-updates then starts the new broker; a second start is 
     assert.equal(child.status, 0, child.stderr);
     assert.match(
       child.stderr,
-      /sabm shim: auto-update installed secret-agent-browser-mcps 9\.0\.0 \(runtime 9\.0\.0, was 2\.31\.9\)/,
+      /sabm shim: auto-update installed secret-agent-browser-mcps 9\.0\.0 \(runtime 9\.0\.0, was 2\.31\.10\)/,
     );
     assert.ok(
       child.stderr.includes(`SABM_BROKER=9.0.0;cloak;${tree.dataRoot}`),
@@ -1045,7 +1045,7 @@ test('a spawned shim auto-updates then starts the new broker; a second start is 
     );
     const current = await readJsonFile(join(tree.dataRoot, 'current.json'));
     assert.equal(current.pluginVersion, '9.0.0');
-    assert.ok(await stat(join(tree.dataRoot, 'engine', '2.31.9', 'broker.mjs')));
+    assert.ok(await stat(join(tree.dataRoot, 'engine', '2.31.10', 'broker.mjs')));
     assert.deepEqual(await readFile(tree.target.path), configBefore);
     assert.deepEqual(await snapshotTree(tree.home), homeBefore);
     assert.deepEqual(await snapshotTree(join(tree.dataRoot, 'profiles')), profilesBefore);

@@ -475,7 +475,7 @@ describe('password_manager in the shipped manifests', () => {
         version: string;
         userConfig: Record<string, { type?: string; default?: unknown; description?: string }>;
       };
-      expect(plugin.version).toBe('2.31.9');
+      expect(plugin.version).toBe('2.31.10');
       const setting = plugin.userConfig.password_manager;
       expect(setting, `${name} declares password_manager`).toBeDefined();
       expect(setting.type).toBe('boolean');
@@ -558,7 +558,7 @@ describe('password_manager in the shipped manifests', () => {
       expect(readme).toContain('search.json.mozlz4');
     }
     expect(readFileSync(path.join(universalDir, 'README.md'), 'utf8')).toContain('native-unavailable');
-    expect(readFileSync(path.join(camoufoxDir, 'README.md'), 'utf8')).toContain('**2.31.9**');
+    expect(readFileSync(path.join(camoufoxDir, 'README.md'), 'utf8')).toContain('**2.31.10**');
   });
 });
 
@@ -3532,8 +3532,12 @@ describe('2.30.0 hardening regressions', () => {
       readFileSync(path.join(universalDir, 'engines', 'camoufox.json'), 'utf8'),
     ) as { identityCopy: { keep: string[] } };
     expect(manifest.identityCopy.keep).toContain('sessionstore.jsonlz4');
+    expect(manifest.identityCopy.keep).toContain('extension-settings.json');
+    expect(manifest.identityCopy.keep).toContain('containers.json');
     expect(manifest.identityCopy.keep).toContain('storage/default/*/idb/**');
-    expect(manifest.identityCopy.keep).toContain('storage/default/*/.metadata*');
+    expect(manifest.identityCopy.keep).toContain('storage/default/*/.metadata');
+    expect(manifest.identityCopy.keep).toContain('storage/default/*/.metadata-v2');
+    expect(manifest.identityCopy.keep).not.toContain('storage/default/*/.metadata*');
     expect(manifest.identityCopy.keep).not.toContain('storage/*/*/idb/**');
     expect(manifest.identityCopy.keep).not.toContain('storage/*/*/.metadata*');
     expect(manifest.identityCopy.keep).toContain('storage/*/*/ls/**');

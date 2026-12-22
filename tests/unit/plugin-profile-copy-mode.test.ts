@@ -1473,6 +1473,49 @@ describe('fast identity copy (2.31.6)', () => {
     expect(existsSync(path.join(root, 'partial-parent'))).toBe(false);
   });
 
+  it('excludes Chromium Service Worker CacheStorage/ScriptCache and keeps Firefox extension-settings/containers/.metadata-v2 (2.31.10)', async () => {
+    const mod = (await import(profileModulePath.href)) as unknown as FastCopyModule;
+    const chromiumSrc = tempRoot('f16-chromium-');
+    writeFile(path.join(chromiumSrc, 'Default', 'Service Worker', 'Database', '000003.log'), 'sw-db');
+    writeFile(
+      path.join(chromiumSrc, 'Default', 'Service Worker', 'CacheStorage', 'hash', 'blob'),
+      'sw-cache',
+    );
+    writeFile(path.join(chromiumSrc, 'Default', 'Service Worker', 'ScriptCache', 'script.js'), 'sw-script');
+    const cloakManifest = JSON.parse(
+      readFileSync(path.join(repoRoot, 'plugins', 'cloakbrowser', 'engines', 'cloak.json'), 'utf8'),
+    ) as { identityCopy: { keep: string[] } };
+    for (const identityKeep of [null, cloakManifest.identityCopy.keep]) {
+      const rawPlan = mod.planCopy(chromiumSrc, { engineLockFile: 'lockfile', identityKeep });
+      const plan = identityKeep === null ? rawPlan : mod.restrictPlanToIdentity(rawPlan, identityKeep);
+      const rels = plan.files.map((f) => f.relative.replaceAll('\\', '/'));
+      expect(rels).toContain('Default/Service Worker/Database/000003.log');
+      expect(rels).not.toContain('Default/Service Worker/CacheStorage/hash/blob');
+      expect(rels).not.toContain('Default/Service Worker/ScriptCache/script.js');
+    }
+
+    const firefoxSrc = tempRoot('f16-firefox-');
+    writeFile(path.join(firefoxSrc, 'extension-settings.json'), '{"ext":1}');
+    writeFile(path.join(firefoxSrc, 'containers.json'), '{"identities":[]}');
+    writeFile(path.join(firefoxSrc, 'storage', 'default', 'https+++a.test', '.metadata'), 'meta-v1');
+    writeFile(path.join(firefoxSrc, 'storage', 'default', 'https+++a.test', '.metadata-v2'), 'meta-v2');
+    const camoufoxManifest = JSON.parse(
+      readFileSync(path.join(repoRoot, 'plugins', 'cloakbrowser', 'engines', 'camoufox.json'), 'utf8'),
+    ) as { identityCopy: { keep: string[] } };
+    const ffPlan = mod.restrictPlanToIdentity(
+      mod.planCopy(firefoxSrc, {
+        engineLockFile: 'parent.lock',
+        identityKeep: camoufoxManifest.identityCopy.keep,
+      }),
+      camoufoxManifest.identityCopy.keep,
+    );
+    const ffRels = ffPlan.files.map((f) => f.relative.replaceAll('\\', '/'));
+    expect(ffRels).toContain('extension-settings.json');
+    expect(ffRels).toContain('containers.json');
+    expect(ffRels).toContain('storage/default/https+++a.test/.metadata');
+    expect(ffRels).toContain('storage/default/https+++a.test/.metadata-v2');
+  });
+
   it('copyFileAsyncWithRetry retries transient EBUSY and succeeds', async () => {
     vi.resetModules();
     let calls = 0;

@@ -448,7 +448,7 @@ describe('session as a profile_isolation value', () => {
       expect(setting.description).toContain('seat limit');
       expect(setting.description).toContain('not applicable');
       expect(setting.description.toLowerCase()).not.toContain('in memory');
-      expect(manifest.version).toBe('2.31.9');
+      expect(manifest.version).toBe('2.31.10');
     }
     expect(profile.PROFILE_ISOLATION_VALUES).toEqual([
       'shared',
