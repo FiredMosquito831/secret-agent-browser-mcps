@@ -36,9 +36,11 @@ overlay blocked or stock the environment is left exactly as before.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
+import shutil
 import sys
 import threading
 import time
@@ -116,6 +118,7 @@ CAMOUCAT_PREFS_KEYS = frozenset({
     'privacy.baselineFingerprintingProtection.overrides',
 })
 NEW_WINDOW_SENTINEL_NAME = '.juggler-open-new-window'
+OMNI_CACHE_STAMP_NAME = '.sabm-omni-cache-stamp'
 BROWSER_TABS_DESCRIPTION = (
     "List, create, close, or select a browser tab. For action='new', "
     "target='tab' (default) opens a tab in the current window and "
@@ -1537,6 +1540,125 @@ def _cleanup_stale_new_window_sentinel_safely() -> None:
         _log(f'cannot clean up stale {NEW_WINDOW_SENTINEL_NAME}: {exc}')
 
 
+def _profile_parent_lock_held(profile_dir: str) -> bool:
+    """Best-effort check whether Firefox holds ``parent.lock`` exclusively (read-only).
+
+    Never creates, modifies, or removes ``parent.lock``. On Windows, Firefox keeps
+    ``parent.lock`` open without read sharing while running; opening it fails with
+    ``EACCES``/``EPERM`` or ``ERROR_SHARING_VIOLATION`` (32) / ``ERROR_LOCK_VIOLATION`` (33).
+    """
+    if sys.platform != 'win32':
+        return False
+    lock_path = os.path.join(profile_dir, 'parent.lock')
+    if not os.path.isfile(lock_path):
+        return False
+    try:
+        with open(lock_path, 'rb') as handle:
+            handle.read(1)
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        if (
+            isinstance(exc, PermissionError)
+            or exc.errno in (errno.EACCES, errno.EPERM)
+            or getattr(exc, 'winerror', None) in (32, 33)
+        ):
+            return True
+        return False
+    return False
+
+
+def _write_omni_cache_stamp(stamp_path: str, stamp: str) -> None:
+    tmp_path = f'{stamp_path}.tmp-{os.getpid()}-{time.monotonic_ns()}'
+    try:
+        with open(tmp_path, 'w', encoding='utf-8', newline='\n') as handle:
+            handle.write(f'{stamp}\n')
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, stamp_path)
+    finally:
+        try:
+            os.remove(tmp_path)
+        except OSError:
+            pass
+
+
+def invalidate_stale_startup_cache(env=None, log=_log) -> dict:
+    """Purge ``<profile>/startupCache`` when the overlay ``omni.ja`` stamp changed.
+
+    Firefox keys ``startupCache/`` on ``compatibility.ini`` (version + platform dir)
+    and zip entry mtimes. Our overlay keeps the same version/platform dir across
+    ``OVERLAY_FORMAT`` bumps and ``omni.ja`` preserves ``2010-01-01`` zip timestamps,
+    so Firefox otherwise keeps serving stale unpatched bytecode after an overlay
+    ``omni.ja`` update. Stock builds (no ``overlay.json``) are never touched.
+    """
+    source = os.environ if env is None else env
+    profile_dir = _active_profile_dir(source)
+    if profile_dir is None:
+        return {'purged': False, 'reason': 'no-profile'}
+    raw_exe = source.get('CAMOUFOX_EXECUTABLE_PATH')
+    exe = raw_exe.strip() if isinstance(raw_exe, str) else ''
+    if exe == '':
+        return {'purged': False, 'reason': 'no-executable'}
+    marker_path = os.path.join(os.path.dirname(exe), 'overlay.json')
+    try:
+        with open(marker_path, 'r', encoding='utf-8') as handle:
+            marker = json.loads(handle.read().lstrip('\ufeff'))
+    except (OSError, ValueError, UnicodeError):
+        return {'purged': False, 'reason': 'no-overlay'}
+    if not isinstance(marker, dict):
+        return {'purged': False, 'reason': 'no-overlay'}
+    files = marker.get('files')
+    omni = None
+    if isinstance(files, list):
+        for entry in files:
+            if isinstance(entry, dict) and entry.get('name') == 'omni.ja':
+                omni = entry
+                break
+    if omni is None:
+        return {'purged': False, 'reason': 'no-omni'}
+    stamp = (
+        f"{marker.get('pluginOverlayFormat')}:{omni.get('size')}:"
+        f"{omni.get('mtimeMs')}:{bool(omni.get('patched'))}"
+    )
+    stamp_path = os.path.join(profile_dir, OMNI_CACHE_STAMP_NAME)
+    existing = None
+    try:
+        with open(stamp_path, 'r', encoding='utf-8') as handle:
+            existing = handle.read().strip()
+    except (OSError, UnicodeError):
+        existing = None
+    if existing == stamp:
+        return {'purged': False, 'reason': 'current', 'stamp': stamp}
+    startup_cache = os.path.join(profile_dir, 'startupCache')
+    if os.path.exists(startup_cache):
+        if _profile_parent_lock_held(profile_dir):
+            return {'purged': False, 'reason': 'profile-locked'}
+        try:
+            shutil.rmtree(startup_cache, ignore_errors=False)
+        except OSError as exc:
+            log(f'camoufox overlay: cannot purge stale startupCache ({exc}); will retry next launch')
+            return {'purged': False, 'reason': 'error', 'error': str(exc)}
+        try:
+            _write_omni_cache_stamp(stamp_path, stamp)
+        except OSError as exc:
+            log(f'camoufox overlay: purged startupCache but cannot write {OMNI_CACHE_STAMP_NAME}: {exc}')
+        log(f'camoufox overlay: purged stale startupCache after omni.ja update ({stamp})')
+        return {'purged': True, 'reason': 'purged', 'stamp': stamp}
+    try:
+        _write_omni_cache_stamp(stamp_path, stamp)
+    except OSError as exc:
+        log(f'camoufox overlay: cannot write {OMNI_CACHE_STAMP_NAME}: {exc}')
+    return {'purged': False, 'reason': 'no-cache', 'stamp': stamp}
+
+
+def _invalidate_stale_startup_cache_safely() -> None:
+    try:
+        invalidate_stale_startup_cache()
+    except Exception as exc:  # noqa: BLE001 - never stop the server over startupCache invalidation
+        _log(f'cannot invalidate stale startupCache: {exc}')
+
+
 def _patch_tabs_tool() -> None:
     """Add ``target: Literal["tab", "window"] = "tab"`` to ``browser_tabs``."""
     from dataclasses import replace
@@ -1683,6 +1805,7 @@ def main() -> None:
     _apply_humanize_safely()
     _emit_stealth_hazards_safely()
     _cleanup_stale_new_window_sentinel_safely()
+    _invalidate_stale_startup_cache_safely()
     _patch_wrapper_guards()
     from camoufox_playwright_mcp.cli import main as wrapper_main
 

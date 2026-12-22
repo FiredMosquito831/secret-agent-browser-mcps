@@ -66,12 +66,12 @@ function runPackedCli(cliDir, args, tree, extraEnv = {}) {
   return { code: result.status, stdout: result.stdout, stderr: result.stderr, jsonLines: lines };
 }
 
-test('the packed installer 1.5.3 refreshes a 1.1.4 root whose runtime is already 2.31.3', async () => {
+test('the packed installer 1.5.4 refreshes a 1.1.4 root whose runtime is already 2.31.4', async () => {
   const cliDir = await packedCli();
-  assert.equal(CLI_VERSION, '1.5.3');
+  assert.equal(CLI_VERSION, '1.5.4');
   const tree = await makeTree('codex', 'user');
   const before = await makeLegacyRoot(tree);
-  assert.equal(before.pluginVersion, '2.31.3');
+  assert.equal(before.pluginVersion, '2.31.4');
   const configBefore = await readFile(tree.target.path);
 
   const check = runPackedCli(cliDir, ['update', '--check', '--json', '--data-root', tree.dataRoot], tree);
@@ -79,8 +79,8 @@ test('the packed installer 1.5.3 refreshes a 1.1.4 root whose runtime is already
   assert.equal(check.jsonLines[0].check, true);
   assert.deepEqual(check.jsonLines[0].writes, []);
   assert.equal(check.jsonLines[0].current.cliVersion, '1.1.4');
-  assert.equal(check.jsonLines[0].available.cliVersion, '1.5.3');
-  assert.equal(check.jsonLines[0].available.pluginVersion, '2.31.3');
+  assert.equal(check.jsonLines[0].available.cliVersion, '1.5.4');
+  assert.equal(check.jsonLines[0].available.pluginVersion, '2.31.4');
   assert.equal(
     JSON.parse(await readFile(join(tree.dataRoot, 'current.json'), 'utf8')).cliVersion,
     '1.1.4',
@@ -91,8 +91,8 @@ test('the packed installer 1.5.3 refreshes a 1.1.4 root whose runtime is already
   assert.equal(updated.code, 0, updated.stderr || updated.stdout);
   assert.equal(updated.jsonLines[0].ok, true);
   assert.equal(updated.jsonLines[0].changed, true);
-  assert.equal(updated.jsonLines[0].current.cliVersion, '1.5.3');
-  assert.equal(updated.jsonLines[0].current.pluginVersion, '2.31.3');
+  assert.equal(updated.jsonLines[0].current.cliVersion, '1.5.4');
+  assert.equal(updated.jsonLines[0].current.pluginVersion, '2.31.4');
   assert.equal(updated.jsonLines[0].verification.ok, true);
   assert.ok(
     updated.jsonLines[0].writes.some((write) => write.path.endsWith('current.json')),
@@ -101,8 +101,8 @@ test('the packed installer 1.5.3 refreshes a 1.1.4 root whose runtime is already
   const current = JSON.parse(await readFile(join(tree.dataRoot, 'current.json'), 'utf8'));
   assert.deepEqual(current, {
     schema: 'sabm-current/1',
-    cliVersion: '1.5.3',
-    pluginVersion: '2.31.3',
+    cliVersion: '1.5.4',
+    pluginVersion: '2.31.4',
     sha256: updated.jsonLines[0].current.sha256,
   });
   const autoUpdate = join(tree.dataRoot, 'bin', 'auto-update.mjs');
@@ -136,7 +136,7 @@ test('sabm install refreshes the shim when only the recorded cliVersion differs'
   assert.ok(installed.jsonLines[0].writes.length > 0);
   const current = JSON.parse(await readFile(join(tree.dataRoot, 'current.json'), 'utf8'));
   assert.equal(current.cliVersion, CLI_VERSION);
-  assert.equal(current.pluginVersion, '2.31.3');
+  assert.equal(current.pluginVersion, '2.31.4');
   assert.equal((await stat(join(tree.dataRoot, 'bin', 'auto-update.mjs'))).isFile(), true);
   assert.deepEqual(
     await readFile(join(tree.dataRoot, 'bin', 'shim-runtime.mjs')),
