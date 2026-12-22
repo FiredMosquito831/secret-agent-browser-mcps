@@ -53,7 +53,8 @@ rl.on('line', (line) => {
   if (message.method === 'initialize') {
     send({ jsonrpc: '2.0', id: message.id, result: { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'stub-settings', version: '0.0.0' } } });
   } else if (message.method === 'tools/list') {
-    send({ jsonrpc: '2.0', id: message.id, result: { tools: [] } });
+    const tools = process.env.STUB_TOOLS_JSON ? JSON.parse(process.env.STUB_TOOLS_JSON) : [];
+    send({ jsonrpc: '2.0', id: message.id, result: { tools } });
   } else {
     send({ jsonrpc: '2.0', id: message.id, result: { content: [{ type: 'text', text: 'ok' }], isError: false } });
   }
@@ -395,5 +396,112 @@ describe('browser_engine is document-capable (2.28.0)', () => {
     expect((sessionWins.capabilities.precedence as Json).settings).toMatchObject({
       browser_engine: { level: 'session', source: 'setting', value: 'playwright', skipped: [] },
     });
+  }, 60_000);
+});
+
+describe('PR #95 document keys wired through settingsEnv (2.31.7)', () => {
+  it('applies account, disabled_tools, and tools_vision from settings.json (updating toolCacheKey surface hash)', async () => {
+    const root = tempRoot();
+    const dataDir = path.join(root, 'data');
+    createRuntime(dataDir);
+    const capture = path.join(root, 'env.json');
+
+    const runWithVision = async (toolsVision: string) => {
+      writeJson(path.join(dataDir, 'settings.json'), {
+        version: 1,
+        settings: {
+          account: 'doc-alice',
+          disabled_tools: 'browser_snapshot',
+          tools_vision: toolsVision,
+        },
+      });
+      const session = startBroker({
+        dataDir,
+        captureFile: capture,
+        pluginPath: false,
+        extraEnv: {
+          STEALTH_ACCOUNT: undefined,
+          CLOAK_DISABLED_TOOLS: undefined,
+          CLOAK_TOOL_GROUP_VISION: undefined,
+          STUB_TOOLS_JSON: JSON.stringify([
+            { name: 'browser_navigate', description: 'nav', inputSchema: { type: 'object', properties: {} } },
+            {
+              name: 'browser_snapshot',
+              description: 'snap',
+              inputSchema: { type: 'object', properties: {} },
+            },
+          ]),
+        },
+      });
+      await session.request('initialize', {
+        protocolVersion: '2025-06-18',
+        capabilities: {},
+        clientInfo: { name: 'settings-env-test', version: '0' },
+      });
+      session.sendRaw({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} });
+      await session.request('tools/list', {});
+      const response = await session.request('tools/call', { name: 'browser_capabilities', arguments: {} });
+      const content = response.result?.content as { text?: string }[] | undefined;
+      const capabilities = JSON.parse(content?.[0]?.text ?? '{}') as Json;
+      await session.close();
+      return capabilities;
+    };
+
+    const withVisionOff = await runWithVision('false');
+    expect(withVisionOff.account).toBe('doc-alice');
+    expect(withVisionOff.profileDir).toMatch(/doc-alice$/u);
+    expect(withVisionOff.disabledTools).toEqual(['browser_snapshot']);
+    const cacheDir = path.join(dataDir, 'cache', 'playwright');
+    const filesOff = fs.readdirSync(cacheDir).filter((name) => name.endsWith('.json'));
+    expect(filesOff).toHaveLength(1);
+    const cacheOff = JSON.parse(readFileSync(path.join(cacheDir, filesOff[0]!), 'utf8')) as {
+      caps?: { surface?: string };
+    };
+
+    const withVisionOn = await runWithVision('true');
+    expect(withVisionOn.account).toBe('doc-alice');
+    const filesBoth = fs.readdirSync(cacheDir).filter((name) => name.endsWith('.json'));
+    expect(filesBoth).toHaveLength(2);
+    const secondFile = filesBoth.find((name) => name !== filesOff[0])!;
+    const cacheOn = JSON.parse(readFileSync(path.join(cacheDir, secondFile), 'utf8')) as {
+      caps?: { surface?: string };
+    };
+    expect(cacheOff.caps?.surface).toBeTruthy();
+    expect(cacheOn.caps?.surface).toBeTruthy();
+    expect(cacheOff.caps?.surface).not.toBe(cacheOn.caps?.surface);
+  }, 60_000);
+
+  it('applies kameleo_endpoint from settings.json in broker status', async () => {
+    const root = tempRoot();
+    const dataDir = path.join(root, 'data');
+    createRuntime(dataDir);
+    const capture = path.join(root, 'env.json');
+    writeJson(path.join(dataDir, 'settings.json'), {
+      version: 1,
+      settings: {
+        kameleo_endpoint: 'ws://127.0.0.1:15050/playwright/custom',
+      },
+    });
+    const session = startBroker({
+      dataDir,
+      captureFile: capture,
+      pluginPath: false,
+      extraEnv: {
+        STEALTH_ENGINE: 'kameleo',
+        KAMELEO_PROFILE_ID: 'prof-42',
+        KAMELEO_ENDPOINT: undefined,
+      },
+    });
+    await session.request('initialize', {
+      protocolVersion: '2025-06-18',
+      capabilities: {},
+      clientInfo: { name: 'settings-kameleo-test', version: '0' },
+    });
+    session.sendRaw({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} });
+    const response = await session.request('tools/call', { name: 'browser_engine_status', arguments: {} });
+    const content = response.result?.content as { text?: string }[] | undefined;
+    const status = JSON.parse(content?.[0]?.text ?? '{}') as Json;
+    expect(status.kameleoEndpoint).toBe('ws://127.0.0.1:15050/playwright/custom');
+    expect(status.kameleoProfileId).toBe('prof-42');
   }, 60_000);
 });

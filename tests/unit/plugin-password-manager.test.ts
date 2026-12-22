@@ -467,7 +467,7 @@ describe('password_manager in the shipped manifests', () => {
         version: string;
         userConfig: Record<string, { type?: string; default?: unknown; description?: string }>;
       };
-      expect(plugin.version).toBe('2.31.6');
+      expect(plugin.version).toBe('2.31.7');
       const setting = plugin.userConfig.password_manager;
       expect(setting, `${name} declares password_manager`).toBeDefined();
       expect(setting.type).toBe('boolean');
@@ -550,7 +550,7 @@ describe('password_manager in the shipped manifests', () => {
       expect(readme).toContain('search.json.mozlz4');
     }
     expect(readFileSync(path.join(universalDir, 'README.md'), 'utf8')).toContain('native-unavailable');
-    expect(readFileSync(path.join(camoufoxDir, 'README.md'), 'utf8')).toContain('**2.31.6**');
+    expect(readFileSync(path.join(camoufoxDir, 'README.md'), 'utf8')).toContain('**2.31.7**');
   });
 });
 
@@ -3853,6 +3853,76 @@ describe('2.30.0 hardening regressions', () => {
     });
     expect(changed.ok).toBe(false);
     expect(changed.reason).toContain('omni.ja');
+  });
+
+  it('falls back cleanly to stock omni.ja when patchOmni returns false (no ReferenceError)', () => {
+    const fixture = buildFixture({ extraFiles: { 'omni.ja': 'original-omni-bytes' } });
+    const tempDir = `${fixture.target}.tmp-declined`;
+    const logs: string[] = [];
+    const marker = overlays.createOverlay({
+      sourceDir: fixture.buildDir,
+      tempDir,
+      probePolicyText: PROBE_TEXT,
+      markerBase: markerBase(fixture),
+      log: (msg: string) => logs.push(msg),
+      patchOmni: () => false,
+    } as Record<string, unknown>);
+    expect(marker.mode).toBe('hardlink');
+    const omniEntry = marker.files.find((entry) => entry.name === 'omni.ja') as
+      (OverlayMarker['files'][number] & { patched?: boolean }) | undefined;
+    expect(omniEntry?.patched).not.toBe(true);
+    expect(readFileSync(path.join(tempDir, 'omni.ja'), 'utf8')).toBe('original-omni-bytes');
+    expect(logs.some((msg) => msg.includes('declined to patch; falling back to stock omni.ja'))).toBe(true);
+
+    // Omitting `log` altogether must also not throw ReferenceError.
+    const tempDirNoLog = `${fixture.target}.tmp-declined-nolog`;
+    const markerNoLog = overlays.createOverlay({
+      sourceDir: fixture.buildDir,
+      tempDir: tempDirNoLog,
+      probePolicyText: PROBE_TEXT,
+      markerBase: markerBase(fixture),
+      patchOmni: () => false,
+    } as Record<string, unknown>);
+    expect(markerNoLog.mode).toBe('hardlink');
+    expect(readFileSync(path.join(tempDirNoLog, 'omni.ja'), 'utf8')).toBe('original-omni-bytes');
+  });
+
+  it('falls back cleanly to stock omni.ja when patchOmni throws an Error (no ReferenceError)', () => {
+    const fixture = buildFixture({ extraFiles: { 'omni.ja': 'original-omni-bytes' } });
+    const tempDir = `${fixture.target}.tmp-threw`;
+    const logs: string[] = [];
+    const marker = overlays.createOverlay({
+      sourceDir: fixture.buildDir,
+      tempDir,
+      probePolicyText: PROBE_TEXT,
+      markerBase: markerBase(fixture),
+      log: (msg: string) => logs.push(msg),
+      patchOmni: () => {
+        throw new Error('simulated patch-omni failure');
+      },
+    } as Record<string, unknown>);
+    expect(marker.mode).toBe('hardlink');
+    const omniEntry = marker.files.find((entry) => entry.name === 'omni.ja') as
+      (OverlayMarker['files'][number] & { patched?: boolean }) | undefined;
+    expect(omniEntry?.patched).not.toBe(true);
+    expect(readFileSync(path.join(tempDir, 'omni.ja'), 'utf8')).toBe('original-omni-bytes');
+    expect(
+      logs.some((msg) => msg.includes('simulated patch-omni failure') && msg.includes('falling back')),
+    ).toBe(true);
+
+    // Omitting `log` altogether must also not throw ReferenceError.
+    const tempDirNoLog = `${fixture.target}.tmp-threw-nolog`;
+    const markerNoLog = overlays.createOverlay({
+      sourceDir: fixture.buildDir,
+      tempDir: tempDirNoLog,
+      probePolicyText: PROBE_TEXT,
+      markerBase: markerBase(fixture),
+      patchOmni: () => {
+        throw new Error('boom without logger');
+      },
+    } as Record<string, unknown>);
+    expect(markerNoLog.mode).toBe('hardlink');
+    expect(readFileSync(path.join(tempDirNoLog, 'omni.ja'), 'utf8')).toBe('original-omni-bytes');
   });
 
   it('prefers the launcher [camoufox-overlay-result] marker over a poisoned shared status file', async () => {

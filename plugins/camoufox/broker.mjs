@@ -651,7 +651,7 @@ const profilePointer = globalPointer;
 // "default" and the broker sets nothing, so launch.mjs keeps applying
 // profiles/default exactly as before. An unsubstituted placeholder is treated as
 // unset, like the engine.
-const rawAccount = typeof process.env.STEALTH_ACCOUNT === 'string' ? process.env.STEALTH_ACCOUNT : '';
+const rawAccount = typeof settingsEnv.STEALTH_ACCOUNT === 'string' ? settingsEnv.STEALTH_ACCOUNT : '';
 if (rawAccount.includes('${')) {
   log(`ignoring unsubstituted account placeholder: ${rawAccount.trim()}`);
 }
@@ -2900,13 +2900,13 @@ function identityProfileDirForStart() {
   if (!profileApplies || profileResolution.profileSource === 'isolated') {
     return null;
   }
-  if (copyMode || (pendingCopy !== null && pendingCopy.kind === 'on-locked')) {
+  if (copyMode || sessionMode || (pendingCopy !== null && pendingCopy.kind === 'on-locked')) {
     if (copySession !== null && copySession !== undefined) {
       return copySession.sessionDir;
     }
-    // profile_lifetime "browser": the copy this session will run on is known by
-    // path before it is taken, so the identity file the report names is the one
-    // the copy will carry.
+    // profile_lifetime "browser" and session mode: the copy this session will
+    // run on is known by path before it is taken, so the identity file the
+    // report names is the one the copy will carry.
     return pendingCopy !== null ? pendingCopy.sessionDir : null;
   }
   return effectiveProfileDir(profileResolution);
@@ -3025,7 +3025,7 @@ function identityFacts() {
     return { mode, applies: true, source: 'random', file: null, note: IDENTITY_RANDOM_NOTE };
   }
   if (
-    (copyMode || (pendingCopy !== null && pendingCopy.kind === 'on-locked')) &&
+    (copyMode || sessionMode || (pendingCopy !== null && pendingCopy.kind === 'on-locked')) &&
     copySession === null &&
     pendingCopy === null
   ) {
@@ -3118,7 +3118,7 @@ function identitySentence() {
   );
 }
 
-const runtimeHint = runtimeErrorHint(engine, process.env);
+const runtimeHint = runtimeErrorHint(engine, settingsEnv);
 const profileSelection = resolveToolProfile(settingsEnv.STEALTH_TOOL_PROFILE, engine, profiles);
 
 // --- server heartbeat timeout (2.14.1) --------------------------------------
@@ -3875,7 +3875,7 @@ const state = {
   // 2.26.0: the derived settings env, report and source overrides.
   settings: settingsResolution,
   requestedToolProfile: profileSelection.requested,
-  disabled: parseDisabledTools(process.env.CLOAK_DISABLED_TOOLS),
+  disabled: parseDisabledTools(settingsEnv.CLOAK_DISABLED_TOOLS),
   // Profile state. `dir` is set only when the broker resolved an account or a
   // workspace and must set PLAYWRIGHT_MCP_USER_DATA_DIR itself; `appliedProxy` is
   // the file proxy to inject into the spawn environment. The lock/fallback facts
@@ -4067,7 +4067,7 @@ function nativeProfileValue() {
   if (spec === null || typeof spec !== 'object') {
     return null;
   }
-  const raw = typeof spec.env === 'string' ? process.env[spec.env] : undefined;
+  const raw = typeof spec.env === 'string' ? settingsEnv[spec.env] : undefined;
   const value = typeof raw === 'string' ? raw.trim() : '';
   if (value !== '') {
     return value;
@@ -4193,7 +4193,7 @@ function backendDescription() {
 // 2026-10-28 meta-only deadlock, where a copy-mode session had no list to act on.
 function toolGroupFacts() {
   const group = (name) => {
-    const value = process.env[name];
+    const value = settingsEnv[name];
     return typeof value === 'string' ? value.trim().toLowerCase() === 'true' : null;
   };
   return {
@@ -5992,7 +5992,7 @@ function statusPayload() {
     backendStderrTail: state.stderrTail.trim() === '' ? null : redactSecrets(state.stderrTail.slice(-1500)),
     // A manifest that declares a runtime (an attach endpoint and profile id)
     // names its own extra status keys here. Other engines add nothing.
-    ...runtimeStatusFields(state.engine, process.env),
+    ...runtimeStatusFields(state.engine, settingsEnv),
     ...(state.native
       ? {
           surfaceBuilt: state.nativeSurface !== null,
@@ -7261,6 +7261,18 @@ function handleClientRequest(message, rawLine) {
     if (method === 'tools/list') {
       if (state.hold.active) {
         sendHeldToolList(id, message.params?.cursor);
+        return;
+      }
+      if (state.backend.retiredForClose) {
+        if (state.toolsListed && Array.isArray(state.backendTools)) {
+          const cursor = message.params?.cursor;
+          const addMeta = cursor === undefined || cursor === null || cursor === '';
+          const tools = filterTools(state.backendTools, addMeta);
+          state.lastExposedCount = tools.length;
+          sendResult(id, { tools });
+        } else {
+          sendHeldToolList(id, message.params?.cursor);
+        }
         return;
       }
       if (state.profile.pendingCopy !== null) {

@@ -1004,6 +1004,7 @@ async function applyCamoufoxOverlayLocked(options) {
           pluginOverlayFormat: OVERLAY_FORMAT,
         },
         ...overlayOps,
+        log: typeof overlayOps.log === 'function' ? overlayOps.log : log,
         patchOmni,
       });
       swapOverlay({ tempDir, target, ...overlayOps, log });
