@@ -116,6 +116,7 @@ const CLOAKBROWSER_SETTINGS = [
 
 const CAMOUFOX_SETTINGS = [
   'headless',
+  'humanize',
   'tool_profile',
   'tools_vision',
   'tools_pdf',
@@ -243,7 +244,6 @@ describe('marketplace integrity', () => {
       'browser_engine',
       'licence_key',
       'engine_version',
-      'humanize',
       'human_preset',
       'release_channel',
       'geoip_proxy_match',
