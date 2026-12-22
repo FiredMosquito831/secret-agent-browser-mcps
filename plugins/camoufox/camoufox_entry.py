@@ -428,6 +428,109 @@ def _write_config_file(path: str, config) -> None:
             pass
 
 
+class _LaunchConfigContext:
+    """Shared in-memory launch-config buffer for a single-pass startup merge."""
+
+    def __init__(self, env):
+        self.env = env
+        self.theirs = user_config_path(env)
+        self.config = None
+        self.loaded = False
+        self.load_error = None
+        self.dirty = False
+        self.target = None
+        self.writes = 0
+        self.written_path = None
+
+    def load(self):
+        """Return (config_dict, None) or (None, reason). Reads disk at most once."""
+        if self.loaded:
+            if self.load_error is not None:
+                return None, self.load_error
+            return self.config, None
+        self.loaded = True
+        if self.theirs is None:
+            self.config = {}
+            return self.config, None
+        loaded, reason = usable_json_config(self.theirs)
+        if loaded is None:
+            self.load_error = reason
+            return None, reason
+        self.config = loaded
+        return self.config, None
+
+    def set_target(self, scope: str) -> str:
+        if self.target is None:
+            self.target = launch_config_path(os.path.abspath(scope), self.env)
+        return self.target
+
+    def mark_dirty(self, scope: str) -> str:
+        target = self.set_target(scope)
+        self.dirty = True
+        return target
+
+    def flush(self, log=_log) -> dict:
+        """Write the merged config atomically at most once per dirty pass."""
+        if not self.dirty or self.config is None or self.target is None:
+            return {'written': False, 'configFile': None, 'writes': self.writes}
+        try:
+            _write_config_file(self.target, self.config)
+        except OSError as exc:
+            log(f'cannot write the launch config {self.target}: {exc}')
+            return {'written': False, 'configFile': None, 'writes': self.writes, 'error': str(exc)}
+        self.env['CAMOUFOX_MCP_CONFIG'] = self.target
+        self.dirty = False
+        self.writes += 1
+        self.written_path = self.target
+        return {'written': True, 'configFile': self.target, 'writes': self.writes}
+
+
+_CURRENT_CONFIG_CTX: _LaunchConfigContext | None = None
+
+
+def _begin_launch_config(env=None) -> _LaunchConfigContext:
+    global _CURRENT_CONFIG_CTX
+    source = os.environ if env is None else env
+    _CURRENT_CONFIG_CTX = _LaunchConfigContext(source)
+    return _CURRENT_CONFIG_CTX
+
+
+def _flush_launch_config(log=_log) -> dict:
+    if _CURRENT_CONFIG_CTX is None:
+        return {'written': False, 'configFile': None, 'writes': 0}
+    try:
+        return _CURRENT_CONFIG_CTX.flush(log=log)
+    finally:
+        _end_launch_config()
+
+
+def _end_launch_config() -> None:
+    global _CURRENT_CONFIG_CTX
+    _CURRENT_CONFIG_CTX = None
+
+
+def _merge_identity_into_config(config, fingerprint, os_name, user_path, log=_log):
+    browser = config.get('browser')
+    if browser is None:
+        browser = {}
+        config['browser'] = browser
+    options = browser.get('camoufoxOptions')
+    if options is None:
+        options = {}
+        browser['camoufoxOptions'] = options
+    if user_path is not None and any(name in options for name in ('fingerprint', 'fingerprint_preset', 'os')):
+        log(
+            f'the config file {user_path} already sets a fingerprint; this session uses the profile identity instead '
+            '(your file is unchanged)',
+        )
+    options['fingerprint'] = fingerprint
+    if os_name is not None:
+        options['os'] = os_name
+    else:
+        options.pop('os', None)
+    return config
+
+
 def launch_config(profile_dir, fingerprint, os_name, user_config, user_path, env=None, log=_log):
     """Write the config file the wrapper will read; set CAMOUFOX_MCP_CONFIG.
 
@@ -438,30 +541,8 @@ def launch_config(profile_dir, fingerprint, os_name, user_config, user_path, env
     identity, and the user's own file is never edited.
     """
     source = os.environ if env is None else env
-    if user_config is not None:
-        config = user_config
-        browser = config.get('browser')
-        if browser is None:
-            browser = {}
-            config['browser'] = browser
-        options = browser.get('camoufoxOptions')
-        if options is None:
-            options = {}
-            browser['camoufoxOptions'] = options
-        if any(name in options for name in ('fingerprint', 'fingerprint_preset', 'os')):
-            log(
-                f'the config file {user_path} already sets a fingerprint; this session uses the profile identity instead '
-                '(your file is unchanged)',
-            )
-        options['fingerprint'] = fingerprint
-        if os_name is not None:
-            options['os'] = os_name
-        else:
-            options.pop('os', None)
-    else:
-        config = {'browser': {'camoufoxOptions': {'fingerprint': fingerprint}}}
-        if os_name is not None:
-            config['browser']['camoufoxOptions']['os'] = os_name
+    config = user_config if user_config is not None else {}
+    _merge_identity_into_config(config, fingerprint, os_name, user_path if user_config is not None else None, log=log)
     target = launch_config_path(profile_dir, source)
     try:
         _write_config_file(target, config)
@@ -471,7 +552,7 @@ def launch_config(profile_dir, fingerprint, os_name, user_config, user_path, env
     return target
 
 
-def apply_identity(env=None, generate=None, log=_log):
+def apply_identity(env=None, generate=None, log=_log, _ctx: _LaunchConfigContext | None = None):
     """Pin the stored device identity for this launch when the mode asks for it.
 
     Sets CAMOUFOX_MCP_CONFIG in ``env`` (``os.environ`` by default) so the
@@ -496,24 +577,32 @@ def apply_identity(env=None, generate=None, log=_log):
     # The user's own config decides whether an identity can be applied at all:
     # an INI or unreadable file is left untouched and today's behaviour kept, so
     # no identity file is generated for a pin that would never reach the browser.
-    theirs = user_config_path(source)
+    own_ctx = _ctx is None
+    ctx = _LaunchConfigContext(source) if own_ctx else _ctx
+    theirs = ctx.theirs
     user_config = None
     if theirs is not None:
-        user_config, reason = usable_json_config(theirs)
+        user_config, reason = ctx.load()
         if user_config is None:
             log(f'the config file {theirs} {reason}; leaving it untouched and starting without a pinned identity')
             return {'mode': mode, 'applied': False, 'reason': 'config'}
+    else:
+        user_config, _ = ctx.load()
     path = identity_path(profile_dir)
     build = source.get(BUILD_ENV)
     result = ensure_identity(path, host_os(), build, generate=generate, log=log)
     if result is None:
         return {'mode': mode, 'applied': False, 'reason': 'identity'}
     fingerprint, stored_os, _created = result
-    config = launch_config(profile_dir, fingerprint, stored_os, user_config, theirs, env=source, log=log)
-    if config is None:
-        return {'mode': mode, 'applied': False, 'reason': 'config'}
-    source['CAMOUFOX_MCP_CONFIG'] = config
-    return {'mode': mode, 'applied': True, 'identityFile': path, 'configFile': config}
+    _merge_identity_into_config(user_config, fingerprint, stored_os, theirs, log=log)
+    target = ctx.mark_dirty(profile_dir)
+    if own_ctx:
+        flushed = ctx.flush(
+            log=lambda msg: log(f'{msg}; this start keeps a random identity'),
+        )
+        if not flushed['written']:
+            return {'mode': mode, 'applied': False, 'reason': 'config'}
+    return {'mode': mode, 'applied': True, 'identityFile': path, 'configFile': target}
 
 
 def password_manager_enabled(env=None) -> bool:
@@ -581,7 +670,7 @@ def strip_bypass_executable(config, user_path, log=_password_log):
     return removed
 
 
-def apply_password_manager(env=None, log=_password_log):
+def apply_password_manager(env=None, log=_password_log, _ctx: _LaunchConfigContext | None = None):
     """Apply the launcher's overlay/prefs decision to this session's config copy.
 
     Two independent inputs: the overlay state (`applied` => strip a bypassing
@@ -599,28 +688,37 @@ def apply_password_manager(env=None, log=_password_log):
     state = source.get(PASSWORD_MANAGER_STATE_ENV)
     state_value = state.strip().lower() if isinstance(state, str) else ''
     merge_prefs = state_value in PASSWORD_MANAGER_STATES
-    theirs = user_config_path(source)
-    user_config = None
-    if theirs is not None:
-        user_config, reason = usable_json_config(theirs)
-        if user_config is None:
-            if merge_prefs:
-                log(
-                    f'the config file {theirs} {reason}; leaving it untouched and starting without the saved-login prefs'
-                )
-            else:
-                log(
-                    f'the config file {theirs} {reason}; leaving it untouched, so a user executable_path cannot be '
-                    'removed from this session'
-                )
-            return {'applied': False, 'reason': 'config'}
+    own_ctx = _ctx is None
+    ctx = _LaunchConfigContext(source) if own_ctx else _ctx
+    theirs = ctx.theirs
+    config, reason = ctx.load()
+    if config is None:
+        if merge_prefs:
+            log(
+                f'the config file {theirs} {reason}; leaving it untouched and starting without the saved-login prefs'
+            )
+        else:
+            log(
+                f'the config file {theirs} {reason}; leaving it untouched, so a user executable_path cannot be '
+                'removed from this session'
+            )
+        return {'applied': False, 'reason': 'config'}
     raw_profile = source.get(USER_DATA_ENV)
     profile_dir = raw_profile.strip() if isinstance(raw_profile, str) else ''
     # An isolated start has no profile to store logins in; the prefs still apply to
     # the browser it launches, and the config file is keyed on the working
     # directory so two isolated servers in one project share one document.
     scope = profile_dir if profile_dir != '' else os.getcwd()
-    config = user_config if user_config is not None else {}
+    if merge_prefs:
+        browser = config.get('browser')
+        options = browser.get('camoufoxOptions') if isinstance(browser, dict) else None
+        existing_prefs = options.get('firefox_user_prefs') if isinstance(options, dict) else None
+        if existing_prefs is not None and not isinstance(existing_prefs, dict):
+            log(
+                f'the config file {theirs} has a "browser.camoufoxOptions.firefox_user_prefs" value that is not an '
+                'object; leaving it untouched and starting without the saved-login prefs'
+            )
+            return {'applied': False, 'reason': 'config'}
     bypass = None
     if overlay:
         bypass = strip_bypass_executable(config, theirs, log)
@@ -642,13 +740,13 @@ def apply_password_manager(env=None, log=_password_log):
                 f'the config file {theirs} already sets {", ".join(overridden)}; this session uses the saved-login '
                 'values instead (your file is unchanged)'
             )
-    target = launch_config_path(os.path.abspath(scope), source)
-    try:
-        _write_config_file(target, config)
-    except OSError as exc:
-        log(f'cannot write the launch config {target}: {exc}; starting without the session config')
-        return {'applied': False, 'reason': 'config'}
-    source['CAMOUFOX_MCP_CONFIG'] = target
+    target = ctx.mark_dirty(scope)
+    if own_ctx:
+        flushed = ctx.flush(
+            log=lambda msg: log(f'{msg}; starting without the session config'),
+        )
+        if not flushed['written']:
+            return {'applied': False, 'reason': 'config'}
     if merge_prefs:
         log(f'merged the saved-login prefs into {target}')
     else:
@@ -665,14 +763,14 @@ def apply_password_manager(env=None, log=_password_log):
 
 def _apply_password_manager_safely() -> None:
     try:
-        apply_password_manager()
+        apply_password_manager(_ctx=_CURRENT_CONFIG_CTX)
     except Exception as exc:  # noqa: BLE001 - saved logins must never stop the server from starting
         _password_log(f'saved-login setup failed: {exc}; this start runs without the saved-login prefs')
 
 
 def _apply_identity_safely() -> None:
     try:
-        apply_identity()
+        apply_identity(_ctx=_CURRENT_CONFIG_CTX)
     except Exception as exc:  # noqa: BLE001 - an identity must never stop the server from starting
         _log(f'identity setup failed: {exc}; this start keeps a random device identity')
 
@@ -1004,7 +1102,7 @@ def _start_parent_watchdog_safely() -> None:
         _log(f'parent watchdog setup failed: {exc}; the worker runs without it')
 
 
-def apply_windows_no_launcher(env=None, log=_log):
+def apply_windows_no_launcher(env=None, log=_log, _ctx: _LaunchConfigContext | None = None):
     """Ensure ``-no-launcher`` is passed to Camoufox on Windows.
 
     Firefox's Windows Launcher Process is tracked per executable path in the
@@ -1018,14 +1116,13 @@ def apply_windows_no_launcher(env=None, log=_log):
     if sys.platform != 'win32':
         return {'applied': False, 'reason': 'non-windows'}
     source = os.environ if env is None else env
-    theirs = user_config_path(source)
-    user_config = None
-    if theirs is not None:
-        user_config, reason = usable_json_config(theirs)
-        if user_config is None:
-            log(f'the config file {theirs} {reason}; cannot inject {WINDOWS_NO_LAUNCHER_ARG}')
-            return {'applied': False, 'reason': 'config'}
-    config = user_config if user_config is not None else {}
+    own_ctx = _ctx is None
+    ctx = _LaunchConfigContext(source) if own_ctx else _ctx
+    theirs = ctx.theirs
+    config, reason = ctx.load()
+    if config is None:
+        log(f'the config file {theirs} {reason}; cannot inject {WINDOWS_NO_LAUNCHER_ARG}')
+        return {'applied': False, 'reason': 'config'}
     browser = config.get('browser')
     if not isinstance(browser, dict):
         browser = {}
@@ -1047,19 +1144,19 @@ def apply_windows_no_launcher(env=None, log=_log):
     raw_profile = source.get(USER_DATA_ENV)
     profile_dir = raw_profile.strip() if isinstance(raw_profile, str) else ''
     scope = profile_dir if profile_dir != '' else os.getcwd()
-    target = launch_config_path(os.path.abspath(scope), source)
-    try:
-        _write_config_file(target, config)
-    except OSError as exc:
-        log(f'cannot write the launch config {target}: {exc}; starting without {WINDOWS_NO_LAUNCHER_ARG}')
-        return {'applied': False, 'reason': 'config'}
-    source['CAMOUFOX_MCP_CONFIG'] = target
+    target = ctx.mark_dirty(scope)
+    if own_ctx:
+        flushed = ctx.flush(
+            log=lambda msg: log(f'{msg}; starting without {WINDOWS_NO_LAUNCHER_ARG}'),
+        )
+        if not flushed['written']:
+            return {'applied': False, 'reason': 'config'}
     return {'applied': True, 'configFile': target, 'arg': WINDOWS_NO_LAUNCHER_ARG}
 
 
 def _apply_windows_no_launcher_safely() -> None:
     try:
-        apply_windows_no_launcher()
+        apply_windows_no_launcher(_ctx=_CURRENT_CONFIG_CTX)
     except Exception as exc:  # noqa: BLE001 - never stop the server over this guard
         _log(f'cannot apply {WINDOWS_NO_LAUNCHER_ARG}: {exc}')
 
@@ -1072,7 +1169,7 @@ SESSION_RESTORE_DEFAULT_PREFS = {
     'browser.sessionstore.restore_tabs_lazily': True,
     'browser.sessionstore.restore_pinned_tabs_on_demand': True,
     'browser.sessionstore.resume_from_crash': True,
-    'privacy.clearOnShutdown.openWindows': False,
+    'privacy.clearOnShutdown_v2.openWindows': False,
 }
 
 
@@ -1125,23 +1222,24 @@ def _read_profile_pref_subset(
     return found
 
 
-def apply_session_restore_defaults(env=None, log=_log):
+def apply_session_restore_defaults(env=None, log=_log, _ctx: _LaunchConfigContext | None = None):
     """Apply lazy session-restore defaults when the profile has browser.startup.page == 3."""
     source = os.environ if env is None else env
+    if is_isolated(source):
+        return {'applied': False, 'reason': 'isolated'}
     raw_profile = source.get(USER_DATA_ENV)
     profile_dir = raw_profile.strip() if isinstance(raw_profile, str) else ''
     if profile_dir == '':
         return {'applied': False, 'reason': 'no-profile'}
     keys = {'browser.startup.page', *SESSION_RESTORE_DEFAULT_PREFS.keys()}
     profile_prefs = _read_profile_pref_subset(profile_dir, keys)
-    theirs = user_config_path(source)
-    config = {}
-    if theirs is not None:
-        loaded, reason = usable_json_config(theirs)
-        if loaded is None:
-            log(f'the config file {theirs} {reason}; skipping session-restore defaults')
-            return {'applied': False, 'reason': 'config'}
-        config = loaded
+    own_ctx = _ctx is None
+    ctx = _LaunchConfigContext(source) if own_ctx else _ctx
+    theirs = ctx.theirs
+    config, reason = ctx.load()
+    if config is None:
+        log(f'the config file {theirs} {reason}; skipping session-restore defaults')
+        return {'applied': False, 'reason': 'config'}
     browser = config.get('browser')
     if not isinstance(browser, dict):
         browser = {}
@@ -1167,13 +1265,13 @@ def apply_session_restore_defaults(env=None, log=_log):
         added.append(pref_name)
     if not added:
         return {'applied': False, 'reason': 'already-set'}
-    target = launch_config_path(os.path.abspath(profile_dir), source)
-    try:
-        _write_config_file(target, config)
-    except OSError as exc:
-        log(f'cannot write the launch config {target}: {exc}; skipping session-restore defaults')
-        return {'applied': False, 'reason': 'config'}
-    source['CAMOUFOX_MCP_CONFIG'] = target
+    target = ctx.mark_dirty(profile_dir)
+    if own_ctx:
+        flushed = ctx.flush(
+            log=lambda msg: log(f'{msg}; skipping session-restore defaults'),
+        )
+        if not flushed['written']:
+            return {'applied': False, 'reason': 'config'}
     log(f'applied session-restore defaults ({", ".join(added)}) for browser.startup.page=3')
     return {'applied': True, 'configFile': target, 'added': added}
 
@@ -1241,7 +1339,11 @@ def _running_firefox_major(executable_path: str | None) -> int | None:
     return None
 
 
-def inspect_profile_stealth_hazards(profile_dir: str, executable_path: str | None = None) -> dict:
+def inspect_profile_stealth_hazards(
+    profile_dir: str,
+    executable_path: str | None = None,
+    env=None,
+) -> dict:
     """Inspect a Firefox profile strictly read-only for known stealth hazards.
 
     Reads metadata only (extensions.json, addon manifest.json, allowlisted
@@ -1257,6 +1359,8 @@ def inspect_profile_stealth_hazards(profile_dir: str, executable_path: str | Non
         'camoucatPrefs': [],
         'identityNotes': [],
     }
+    if env is not None and is_isolated(env):
+        return result
     if not isinstance(profile_dir, str) or profile_dir.strip() == '' or not os.path.isdir(profile_dir):
         return result
 
@@ -1406,7 +1510,7 @@ def _emit_stealth_hazards_safely(env=None, log=_stealth_log) -> None:
         pass
 
 
-def apply_humanize(env=None, log=_humanize_log) -> dict:
+def apply_humanize(env=None, log=_humanize_log, _ctx: _LaunchConfigContext | None = None) -> dict:
     """Merge ``browser.camoufoxOptions.humanize`` (default ``True``) into the launch config copy.
 
     Never overrides an explicit ``browser.camoufoxOptions.humanize`` already
@@ -1427,14 +1531,13 @@ def apply_humanize(env=None, log=_humanize_log) -> dict:
             log(f'ignoring invalid {HUMANIZE_ENV} value "{trimmed}"; defaulting to true')
             effective = True
 
-    theirs = user_config_path(source)
-    config: dict = {}
-    if theirs is not None:
-        loaded, reason = usable_json_config(theirs)
-        if loaded is None:
-            log(f'the config file {theirs} {reason}; skipping humanize default')
-            return {'applied': False, 'reason': 'config'}
-        config = loaded
+    own_ctx = _ctx is None
+    ctx = _LaunchConfigContext(source) if own_ctx else _ctx
+    theirs = ctx.theirs
+    config, reason = ctx.load()
+    if config is None:
+        log(f'the config file {theirs} {reason}; skipping humanize default')
+        return {'applied': False, 'reason': 'config'}
     browser = config.get('browser')
     if not isinstance(browser, dict):
         browser = {}
@@ -1449,26 +1552,26 @@ def apply_humanize(env=None, log=_humanize_log) -> dict:
     raw_profile = source.get(USER_DATA_ENV)
     profile_dir = raw_profile.strip() if isinstance(raw_profile, str) else ''
     scope = profile_dir if profile_dir != '' else os.getcwd()
-    target = launch_config_path(os.path.abspath(scope), source)
-    try:
-        _write_config_file(target, config)
-    except OSError as exc:
-        log(f'cannot write the launch config {target}: {exc}; skipping humanize default')
-        return {'applied': False, 'reason': 'config'}
-    source['CAMOUFOX_MCP_CONFIG'] = target
+    target = ctx.mark_dirty(scope)
+    if own_ctx:
+        flushed = ctx.flush(
+            log=lambda msg: log(f'{msg}; skipping humanize default'),
+        )
+        if not flushed['written']:
+            return {'applied': False, 'reason': 'config'}
     return {'applied': True, 'configFile': target, 'value': effective}
 
 
 def _apply_humanize_safely() -> None:
     try:
-        apply_humanize()
+        apply_humanize(_ctx=_CURRENT_CONFIG_CTX)
     except Exception as exc:  # noqa: BLE001 - never stop the server over humanize default
         _humanize_log(f'cannot apply humanize default: {exc}')
 
 
 def _apply_session_restore_defaults_safely() -> None:
     try:
-        apply_session_restore_defaults()
+        apply_session_restore_defaults(_ctx=_CURRENT_CONFIG_CTX)
     except Exception as exc:  # noqa: BLE001 - never stop the server over this default helper
         _log(f'cannot apply session-restore defaults: {exc}')
 
@@ -1798,11 +1901,13 @@ def main() -> None:
         # watchdog. The hook is best effort and never raises.
         _hook_wrapper_server_state()
         _start_parent_watchdog_safely()
+    _begin_launch_config(os.environ)
     _apply_identity_safely()
     _apply_password_manager_safely()
     _apply_session_restore_defaults_safely()
     _apply_windows_no_launcher_safely()
     _apply_humanize_safely()
+    _flush_launch_config(log=_log)
     _emit_stealth_hazards_safely()
     _cleanup_stale_new_window_sentinel_safely()
     _invalidate_stale_startup_cache_safely()
