@@ -52,6 +52,7 @@ import {
   excludedNameList,
   planCopy,
   ProfileCopyError,
+  prunePreviousTrees,
   pruneSessionCopies,
   readEngineProfileLock,
   readProfileLock,
@@ -84,6 +85,7 @@ export const FALLBACK_DATA_DIR_NAME = '.cloakbrowser-mcp-plugin';
 // the newest committed rows. No rule ends in these suffixes.
 const USAGE = `Usage: node scripts/profile-copy.mjs --from <name> --to <new-name> [options]
        node scripts/profile-copy.mjs --prune [options]
+       node scripts/profile-copy.mjs --prune-previous [--keep <N>] [options]
 
 Copy one browser profile to a new name. Cookies, logins, Local State,
 Preferences and the fingerprint seed (.cloakbrowser-seed) are kept. The bridge
@@ -110,7 +112,14 @@ kept and reported. Pruning is explicit: the plugin never removes a session copy 
 its own, and this command never touches an account profile or the engine default.
 It also never removes a retained <base>.previous-<stamp> tree: profile_isolation
 "copy-keep" keeps the old base there after a clean close, and those trees are
-user data that stay until you remove them yourself.
+user data that stay until you remove them yourself (or explicitly run
+--prune-previous).
+
+With --prune-previous, list the retained <base>.previous-<stamp> (and -2, etc.)
+trees under <plugin data>/profiles/<engine>/ and remove the ones no live process
+owns. Pass --keep <N> (a non-negative integer, default 0) to keep the N newest
+trees per base profile. Any tree with a live or unreadable bridge lock or a live
+engine lock is kept and reported. Pruning is explicit and never automatic.
 
 Options:
   --engine <id>      Engine whose profiles are copied or pruned (default: ${DEFAULT_COPY_ENGINE}).
@@ -133,6 +142,11 @@ Options:
                      this option is absent.
   --prune            List and remove leftover session copies; takes no --from or
                      --to.
+  --prune-previous   List and remove retained <base>.previous-<stamp> trees
+                     under profiles/<engine>/ that no live process owns; takes
+                     no --from, --to, --contents or --prune.
+  --keep <N>         With --prune-previous only, keep the N newest retained
+                     trees per base profile (non-negative integer; default: 0).
   --data-dir <path>  Plugin data root (this flag wins; then CLAUDE_PLUGIN_DATA,
                      then STEALTH_DATA_DIR, otherwise ~/${FALLBACK_DATA_DIR_NAME}).
   --dry-run          List what would be copied or pruned; change nothing.
@@ -772,6 +786,126 @@ export function formatPruneSummary(summary) {
   return `${lines.join('\n')}\n`;
 }
 
+// --- explicit previous-tree prune -------------------------------------------
+// profile_isolation=copy-keep keeps the old base beside the profile as
+// <base>.previous-<stamp> (and -2, etc.). Those trees are user data and are
+// never deleted automatically or by --prune. This action removes only unlocked
+// retained trees when explicitly invoked with --prune-previous.
+
+function previousTreeSummary(tree) {
+  return {
+    name: tree.name,
+    path: redactSecrets(tree.path),
+    baseName: tree.baseName,
+    timestamp: tree.timestamp,
+    suffix: tree.suffix,
+    state: tree.state,
+    reason: tree.reason,
+    bridgeLock: tree.bridgeLock,
+    engineLock: tree.engineLock,
+  };
+}
+
+export function runPreviousPrune({
+  engine = DEFAULT_COPY_ENGINE,
+  dataDir = null,
+  dryRun = false,
+  keep = 0,
+  env = process.env,
+  home = homedir(),
+  pluginRoot = PLUGIN_ROOT,
+} = {}) {
+  try {
+    const keepCount = keep === null || keep === undefined ? 0 : keep;
+    if (!Number.isSafeInteger(keepCount) || keepCount < 0) {
+      throw new ProfileCopyError('invalid-keep', `--keep must be a non-negative integer, not "${keep}".`);
+    }
+    const { engineId, configuration } = pruneEngineConfiguration({ engine, pluginRoot });
+    const dataRoot = resolveDataDir(dataDir, env, home);
+    if (existsSync(dataRoot) && !statSync(dataRoot).isDirectory()) {
+      throw new ProfileCopyError(
+        'data-dir-invalid',
+        `The plugin data root ${redactSecrets(dataRoot)} is not a directory.`,
+      );
+    }
+    const descriptor =
+      configuration.engine.profileLock === undefined ? null : configuration.engine.profileLock;
+    const result = prunePreviousTrees(engineId, dataRoot, {
+      engineLockDescriptor: descriptor,
+      dryRun,
+      keep: keepCount,
+    });
+    if (result.error !== undefined) {
+      throw new ProfileCopyError('profiles-unreadable', redactSecrets(result.error));
+    }
+    const failed = result.failed.map((tree) => ({
+      ...previousTreeSummary(tree),
+      error: redactSecrets(tree.error),
+    }));
+    return {
+      ok: failed.length === 0,
+      summary: {
+        ok: failed.length === 0,
+        dryRun,
+        engine: engineId,
+        profilesRoot: redactSecrets(result.root),
+        keep: result.keep,
+        trees: result.trees.map((tree) => previousTreeSummary(tree)),
+        removed: result.removed.map((tree) => previousTreeSummary(tree)),
+        kept: result.kept.map((tree) => previousTreeSummary(tree)),
+        failed,
+      },
+      ...(failed.length === 0
+        ? {}
+        : {
+            error: {
+              code: 'prune-previous-failed',
+              message: `${failed.length} previous-tree removal(s) failed.`,
+            },
+          }),
+    };
+  } catch (error) {
+    if (error instanceof ProfileCopyError) {
+      return { ok: false, error: { code: error.code, message: redactSecrets(error.message) } };
+    }
+    return {
+      ok: false,
+      error: {
+        code: 'prune-previous-failed',
+        message: redactSecrets(`The previous-tree prune failed: ${error?.message ?? String(error)}`),
+      },
+    };
+  }
+}
+
+export function formatPreviousPruneSummary(summary) {
+  const lines = [];
+  lines.push(
+    `${summary.dryRun ? 'Dry run: retained previous trees' : 'Retained previous trees'} ` +
+      `for engine "${summary.engine}" under ${summary.profilesRoot} (keep ${summary.keep} per base):`,
+  );
+  if (summary.trees.length === 0) {
+    lines.push('  (none)');
+  }
+  for (const tree of summary.trees) {
+    const detail = tree.reason === null ? tree.state : `${tree.state}; kept: ${tree.reason}`;
+    lines.push(`  ${tree.name} (${detail}; base "${tree.baseName}")`);
+  }
+  const verb = summary.dryRun ? 'Would remove' : 'Removed';
+  lines.push(
+    `${verb} ${summary.removed.length} retained previous ` +
+      `${summary.removed.length === 1 ? 'tree' : 'trees'}; kept ${summary.kept.length}.`,
+  );
+  for (const failure of summary.failed) {
+    lines.push(`  could not remove ${failure.path}: ${failure.error}`);
+  }
+  lines.push(
+    'Retained <base>.previous-<stamp> trees come from profile_isolation "copy-keep"; ' +
+      'pruning never touches active account profiles, the engine default, or .sessions.',
+  );
+  return `${lines.join('\n')}\n`;
+}
+
 /**
  * Parse command-line arguments.
  *
@@ -788,6 +922,8 @@ export function parseArguments(argv) {
     contents: null,
     json: false,
     prune: false,
+    prunePrevious: false,
+    keep: null,
     help: false,
   };
   const errors = [];
@@ -798,6 +934,7 @@ export function parseArguments(argv) {
     '--to': 'to',
     '--data-dir': 'dataDir',
     '--contents': 'contents',
+    '--keep': 'keep',
   };
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index];
@@ -812,6 +949,8 @@ export function parseArguments(argv) {
       options.json = true;
     } else if (name === '--prune') {
       options.prune = true;
+    } else if (name === '--prune-previous') {
+      options.prunePrevious = true;
     } else if (Object.hasOwn(valueOptions, name)) {
       const optionName = valueOptions[name];
       seen.add(optionName);
@@ -836,6 +975,34 @@ export function parseArguments(argv) {
   }
   if (options.help) {
     return { options, errors: [] };
+  }
+  if (options.prune && options.prunePrevious) {
+    errors.push('--prune and --prune-previous cannot be combined.');
+    return { options, errors };
+  }
+  if (options.prunePrevious) {
+    for (const [option, value] of [
+      ['--from', options.from],
+      ['--to', options.to],
+      ['--contents', options.contents],
+    ]) {
+      if (value !== null) {
+        errors.push(`--prune-previous cannot be combined with ${option}.`);
+      }
+    }
+    if (options.keep !== null) {
+      const trimmed = options.keep.trim();
+      const parsed = /^\d+$/u.test(trimmed) ? Number(trimmed) : NaN;
+      if (!Number.isSafeInteger(parsed) || parsed < 0) {
+        errors.push(`--keep must be a non-negative integer, not "${options.keep}".`);
+      } else {
+        options.keep = parsed;
+      }
+    }
+    return { options, errors };
+  }
+  if (options.keep !== null) {
+    errors.push('--keep can only be used with --prune-previous.');
   }
   if (options.prune) {
     for (const [option, value] of [
@@ -873,6 +1040,30 @@ async function main(argv) {
     }
     process.stderr.write(`${LOG_PREFIX} Run with --help for usage.\n`);
     process.exitCode = 2;
+    return;
+  }
+  if (options.prunePrevious) {
+    const pruned = runPreviousPrune({
+      engine: options.engine,
+      dataDir: options.dataDir,
+      dryRun: options.dryRun,
+      keep: options.keep ?? 0,
+      env: process.env,
+    });
+    if (options.json) {
+      const payload = pruned.summary ?? pruned;
+      process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
+      process.exitCode = pruned.ok ? 0 : 1;
+      return;
+    }
+    if (pruned.summary !== undefined) {
+      process.stdout.write(formatPreviousPruneSummary(pruned.summary));
+    }
+    if (!pruned.ok) {
+      process.stderr.write(`${LOG_PREFIX} ${pruned.error.message}\n`);
+      process.exitCode = 1;
+      return;
+    }
     return;
   }
   if (options.prune) {

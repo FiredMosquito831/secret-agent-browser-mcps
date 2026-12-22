@@ -1072,7 +1072,7 @@ export function engineChangeHelp(engineIds) {
   }
   return (
     'Set the "Browser engine" (browser_engine) option in the cloakbrowser plugin configuration to ' +
-    `${list}, then restart Claude Code. The engine is resolved when the MCP server starts; ` +
+    `${list}, then restart the MCP server. The engine is resolved when the MCP server starts; ` +
     'it cannot be switched inside a running session.'
   );
 }

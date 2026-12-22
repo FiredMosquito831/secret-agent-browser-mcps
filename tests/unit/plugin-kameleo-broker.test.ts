@@ -47,7 +47,7 @@ const EXTRA_TOOLS = ['browser_pdf_save', 'browser_annotate', 'browser_mouse_clic
 const STUB_TOOLS = [...PORTABLE_TOOLS, ...EXTRA_TOOLS];
 const MISSING_PROFILE_REASON =
   'The kameleo engine needs a profile ID. Set "Kameleo profile ID" (kameleo_profile_id) ' +
-  'in the cloakbrowser plugin configuration and restart Claude Code.';
+  'in the cloakbrowser plugin configuration and restart the MCP server.';
 const HINT =
   'Kameleo is not answering at ws://127.0.0.1:5050/playwright/test-profile. Start the Kameleo ' +
   'app, sign in, and confirm the profile ID exists. Kameleo starts the profile itself when the ' +

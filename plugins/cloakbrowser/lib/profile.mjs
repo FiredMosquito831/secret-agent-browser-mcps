@@ -1152,6 +1152,113 @@ export function listPreviousTrees(baseDir, { limit = PREVIOUS_TREE_LIST_LIMIT } 
   };
 }
 
+// Remove the retained previous trees (<base>.previous-<stamp> and -2, etc.)
+// under <dataDir>/profiles/<engine>/ that no live process holds. Explicit only:
+// the broker and --prune never call this. With keep > 0, the N newest trees per
+// base profile are retained (reason: "keep"). Any tree whose bridge lock blocks
+// start (live or invalid) or whose engine lock is live is always kept (reason:
+// "locked"). Returns { root, keep, trees, removed, kept, failed, error? }.
+export function prunePreviousTrees(
+  engineId,
+  dataDir,
+  { engineLockDescriptor = null, dryRun = false, keep = 0 } = {},
+) {
+  if (!Number.isSafeInteger(keep) || keep < 0) {
+    throw new ProfileCopyError('invalid-keep', `--keep must be a non-negative integer, not "${keep}".`);
+  }
+  const root = path.join(path.resolve(dataDir), 'profiles', engineId);
+  let entries;
+  try {
+    entries = readdirSync(root, { withFileTypes: true });
+  } catch (error) {
+    const empty = { root, keep, trees: [], removed: [], kept: [], failed: [] };
+    return error?.code === 'ENOENT'
+      ? empty
+      : {
+          ...empty,
+          error: `Cannot read the profiles directory ${root}: ${error.message}`,
+        };
+  }
+  const byBase = new Map();
+  for (const entry of entries) {
+    if (!entry.isDirectory()) {
+      continue;
+    }
+    const parsed = parsePreviousTreeName(entry.name);
+    if (parsed === null) {
+      continue;
+    }
+    const treePath = path.join(root, entry.name);
+    const bridgeLock = readProfileLock(treePath);
+    const bridgeLive = lockBlocksStart(bridgeLock);
+    const engineLock =
+      engineLockDescriptor !== null && engineLockDescriptor !== undefined
+        ? readEngineProfileLock(treePath, engineLockDescriptor)
+        : null;
+    const engineLive = engineLock !== null && engineLockBlocksStart(engineLock);
+    const item = {
+      name: parsed.name,
+      path: treePath,
+      baseName: parsed.baseName,
+      timestamp: parsed.timestamp,
+      suffix: parsed.suffix,
+      state: bridgeLive || engineLive ? 'active' : 'retained',
+      reason: null,
+      bridgeLock: { state: bridgeLock.state, owner: bridgeLock.owner },
+      engineLock:
+        engineLock === null
+          ? null
+          : { state: engineLock.state, file: engineLock.file, owner: engineLock.owner },
+    };
+    const group = byBase.get(parsed.baseName);
+    if (group === undefined) {
+      byBase.set(parsed.baseName, [item]);
+    } else {
+      group.push(item);
+    }
+  }
+  const trees = [];
+  const removed = [];
+  const kept = [];
+  const failed = [];
+  const baseNames = [...byBase.keys()].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
+  for (const baseName of baseNames) {
+    const group = byBase.get(baseName);
+    // Newest first: timestamp descending, then numeric collision suffix descending.
+    group.sort((left, right) => {
+      if (left.timestamp !== right.timestamp) {
+        return left.timestamp < right.timestamp ? 1 : -1;
+      }
+      return right.suffix - left.suffix;
+    });
+    for (let index = 0; index < group.length; index += 1) {
+      const tree = group[index];
+      trees.push(tree);
+      if (tree.state === 'active') {
+        tree.reason = 'locked';
+        kept.push(tree);
+        continue;
+      }
+      if (index < keep) {
+        tree.reason = 'keep';
+        kept.push(tree);
+        continue;
+      }
+      if (dryRun) {
+        removed.push(tree);
+        continue;
+      }
+      try {
+        rmSync(tree.path, { recursive: true, force: true });
+        removed.push(tree);
+      } catch (error) {
+        failed.push({ ...tree, error: `Cannot remove ${tree.path}: ${error.message}` });
+      }
+    }
+  }
+  return { root, keep, trees, removed, kept, failed };
+}
+
 // True when a session copy's own locks still prove a live holder: the backend's
 // bridge-format lock or the engine's own lock (Chromium lockfile, Firefox
 // parent.lock). A stale lock, a missing file and an unreadable one are all free
@@ -1736,7 +1843,7 @@ function reclaimProfileLockFile(lockPath) {
       reclaimed: false,
       error:
         `The profile lock ${lockPath} names live pid ${pid}; it cannot be reclaimed. ` +
-        'Close that process, then restart Claude Code.',
+        'Close that process, then restart the MCP server.',
     };
   }
   const current = profileLockSnapshot(lockPath);
@@ -1924,13 +2031,13 @@ export function profileLockFix(lock) {
       'if that process is gone, the lock is reclaimed automatically. You can also set ' +
       '"Profile directory" (profile_dir) to another folder, or set "Profile isolation" ' +
       '(profile_isolation) to workspace so each project folder gets its own profile. ' +
-      'Restart Claude Code after the change.'
+      'Restart the MCP server after the change.'
     );
   }
   if (lock.state === 'invalid') {
     return (
       `If no browser is running, delete the lock file ${lock.path}; otherwise close the browser ` +
-      'that owns this profile. Then restart Claude Code.'
+      'that owns this profile. Then restart the MCP server.'
     );
   }
   return null;
@@ -2228,7 +2335,7 @@ export function engineProfileLockFix(lock) {
     `Close the browser or Claude Code session that owns this profile (${who}); ` +
     `${lock.path} stays locked until that process exits. You can also set "Profile directory" ` +
     '(profile_dir) to another folder, or set "Profile isolation" (profile_isolation) to workspace so ' +
-    'each project folder gets its own profile. Restart Claude Code after the change.'
+    'each project folder gets its own profile. Restart the MCP server after the change.'
   );
 }
 

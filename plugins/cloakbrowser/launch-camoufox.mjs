@@ -238,7 +238,7 @@ function ensureAndResolveBinary(env, paths, build) {
     windowsHide: true,
   });
   if (result === null || result.status !== 0) {
-    fail(`Camoufox build ${build} is not available: see the error above. Restart Claude Code to retry.`);
+    fail(`Camoufox build ${build} is not available: see the error above. Restart the MCP server to retry.`);
   }
   const lines = `${result.stdout ?? ''}`
     .split(/\r?\n/)

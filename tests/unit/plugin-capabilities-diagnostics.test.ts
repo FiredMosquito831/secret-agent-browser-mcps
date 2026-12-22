@@ -591,13 +591,23 @@ describe('browser_capabilities artifact diagnostics', () => {
     // values instead of compared blindly. outputDir changed value in 2.10.1 for
     // the empty setting, and is asserted exactly under the new policy. onLocked is
     // additive (2.16.0) and has no baseline value.
-    const metaCountKeys = ['metaToolCount', 'metaTools', 'exposedToolCount', 'outputDir', 'onLocked'];
+    // howToChangeEngine became harness-neutral ("restart the MCP server") in 2.31.9.
+    const metaCountKeys = [
+      'metaToolCount',
+      'metaTools',
+      'exposedToolCount',
+      'outputDir',
+      'onLocked',
+      'howToChangeEngine',
+    ];
     for (const [key, value] of Object.entries(baseline)) {
       if (metaCountKeys.includes(key)) {
         continue;
       }
       expect(payload[key], `capability "${key}" changed`).toEqual(value);
     }
+    expect(String(payload.howToChangeEngine)).toContain('restart the MCP server');
+    expect(String(payload.howToChangeEngine)).not.toMatch(/restart claude code/i);
     expect(payload.metaToolCount).toBe(3);
     expect(payload.metaTools).toEqual(['browser_capabilities', 'browser_engine_status', 'browser_profiles']);
     expect(payload.exposedToolCount).toBe((baseline.exposedToolCount as number) + 1);

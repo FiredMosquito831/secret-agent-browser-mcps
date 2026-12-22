@@ -967,7 +967,7 @@ describe('browser_capabilities reports provisioning for the Python engines only'
       keptGenerations: ['camoufox'],
       reason: 'the camoufox runtime is in use by pid 4321 (python.exe); close it and restart.',
       remedy:
-        'Close the Claude Code session that is running the camoufox runtime (pid 4321), then restart Claude Code.',
+        'Close the Claude Code session that is running the camoufox runtime (pid 4321), then restart the MCP server.',
     });
     const payload = await capabilities(dataDir, 'camoufox');
     expect(payload.provisioning).toMatchObject({
