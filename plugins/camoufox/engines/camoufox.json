@@ -32,9 +32,11 @@
       "user.js",
       "times.json",
       "handlers.json",
+      "containers.json",
       "permissions.sqlite",
       "extensions.json",
       "extension-preferences.json",
+      "extension-settings.json",
       "extensions/**",
       "storage.sqlite",
       "webappsstore.sqlite",
@@ -46,11 +48,12 @@
       "formhistory.sqlite",
       "storage/*/*/ls/**",
       "storage/default/*/idb/**",
-      "storage/default/*/.metadata*",
+      "storage/default/*/.metadata",
+      "storage/default/*/.metadata-v2",
       "sessionstore.jsonlz4",
       "sessionstore-backups/**"
     ],
-    "notes": "Identity tier for Firefox: the pinned device identity, the NSS key store (it decrypts the saved logins, so it is copied before them), certificates, saved logins, cookies, permissions, the locale/timezone persona, history and autofill, installed add-ons (extensions.json, extension-preferences.json and the extensions directory travel together), localStorage tokens, IndexedDB under storage/default/ (including its blob store and .metadata* QuotaManager descriptors, preserving extension configs and site sessions/settings), and the saved tab session. Left out: caches, thumbnails, locks, temporary files, and storage/permanent/ (~387.7 MB internal Firefox chrome + fx-devtools storage). Measured on this machine: storage/default/*/idb/** preserves all 277 website + 12 extension IDBs (~286.7 MB) and skips storage/permanent/ (~387.7 MB); full copy still copies everything. A copy on a busy base can be seconds stale."
+    "notes": "Identity tier for Firefox: the pinned device identity, the NSS key store (it decrypts the saved logins, so it is copied before them), certificates, saved logins, cookies, permissions, container definitions (containers.json), the locale/timezone persona, history and autofill, installed add-ons (extensions.json, extension-preferences.json, extension-settings.json and the extensions directory travel together), localStorage tokens, IndexedDB under storage/default/ (including its blob store and .metadata/.metadata-v2 QuotaManager descriptors, preserving extension configs and site sessions/settings), and the saved tab session. Left out: caches, thumbnails, locks, temporary files, and storage/permanent/ (~387.7 MB internal Firefox chrome + fx-devtools storage). Measured on this machine: storage/default/*/idb/** preserves all 277 website + 12 extension IDBs (~286.7 MB) and skips storage/permanent/ (~387.7 MB); full copy still copies everything. A copy on a busy base can be seconds stale."
   },
   "requirements": [
     "uv (pinned 0.13.5): an explicit UV/UV_BIN or a working uv on PATH is used, otherwise the pinned release is downloaded into the plugin data directory and SHA-256 verified",

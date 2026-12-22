@@ -2771,6 +2771,10 @@ const CACHE_NAMES = new Set([
   'shader-cache',
   'startupcache',
   'crashpad',
+  // Regenerable Service Worker Cache API stores and compiled script bytecode.
+  // Service Worker/Database and other identity state stay intact.
+  'cachestorage',
+  'scriptcache',
 ]);
 // Crash and usage dumps Chromium rewrites. They carry no identity and can be
 // several megabytes.

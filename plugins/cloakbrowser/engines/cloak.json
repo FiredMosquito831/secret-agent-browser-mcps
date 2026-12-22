@@ -40,7 +40,7 @@
       "Default/Service Worker/**",
       "Default/Storage/**"
     ],
-    "notes": "Identity tier for Chromium: the fingerprint seed, Local State (it holds the key that decrypts every cookie and password below, so it is copied first), Preferences, saved logins, cookies, autofill, history, localStorage, session-storage, IndexedDB (preserving extension configs and site sessions/settings), extension state and the installed extensions themselves. Left out: the OPFS file system, caches, metrics dumps and history-free bulk. A copy on a busy base can be seconds stale."
+    "notes": "Identity tier for Chromium: the fingerprint seed, Local State (it holds the key that decrypts every cookie and password below, so it is copied first), Preferences, saved logins, cookies, autofill, history, localStorage, session-storage, IndexedDB (preserving extension configs and site sessions/settings), Service Worker registration databases, extension state and the installed extensions themselves. Left out: the OPFS file system, caches (including Service Worker CacheStorage and ScriptCache), metrics dumps and history-free bulk. A copy on a busy base can be seconds stale."
   },
   "toolSupport": {
     "*": "full"

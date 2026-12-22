@@ -369,6 +369,8 @@ describe('exclusion rules', () => {
       'Crashpad',
       'cache2',
       'startupCache',
+      'CacheStorage',
+      'ScriptCache',
     ]) {
       expect(profileCopy.exclusionRule(name, true)).toBe('cache');
     }

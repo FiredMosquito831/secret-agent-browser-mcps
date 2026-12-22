@@ -127,7 +127,7 @@ export function resolveDataRoot(env, fallbackDir, log = () => {}) {
 // A boolean setting whose documented safe branch is `safe`. The branch is used
 // for every value that is not one of the accepted spellings, and the engine never
 // sees the unusable value.
-export function resolveBooleanSetting(raw, { name, envName, safe }) {
+export function resolveBooleanSetting(raw, { name, envName, safe, unsetNote = undefined }) {
   const state = settingState(raw);
   if (state === SETTING_STATES.VALUE) {
     const folded = raw.trim().toLowerCase();
@@ -154,6 +154,9 @@ export function resolveBooleanSetting(raw, { name, envName, safe }) {
   }
   // Unset and empty take the same safe branch. Only a setting whose safe branch
   // differs from the engine's own default says so, so a default start stays quiet.
+  if (unsetNote !== undefined) {
+    return { value: safe, source: 'default', note: unsetNote };
+  }
   return {
     value: safe,
     source: 'default',
@@ -223,6 +226,7 @@ export const LAUNCHER_SETTINGS = Object.freeze({
     'humanize',
     'human_preset',
     'release_channel',
+    'geoip_proxy_match',
     'proxy_server',
     'proxy_bypass',
     'engine_version',
@@ -247,6 +251,7 @@ export const LAUNCHER_SETTING_ENV = Object.freeze({
   humanize: 'CLOAK_PLAYWRIGHT_MCP_HUMANIZE',
   human_preset: 'CLOAK_PLAYWRIGHT_MCP_HUMAN_PRESET',
   release_channel: 'CLOAK_PLAYWRIGHT_MCP_RELEASE_CHANNEL',
+  geoip_proxy_match: 'CLOAK_PLAYWRIGHT_MCP_GEOIP_PROXY_MATCH',
   proxy_server: 'PLAYWRIGHT_MCP_PROXY_SERVER',
   proxy_bypass: 'PLAYWRIGHT_MCP_PROXY_BYPASS',
   engine_version: 'CLOAKBROWSER_VERSION',
@@ -292,6 +297,13 @@ export function resolveLauncherSettings(env, launcherName) {
         name: 'release_channel',
         choices: RELEASE_CHANNEL_VALUES,
         safe: 'stable',
+      });
+    } else if (name === 'geoip_proxy_match') {
+      resolved = resolveBooleanSetting(raw, {
+        name: 'geoip_proxy_match',
+        envName: LAUNCHER_SETTING_ENV[name],
+        safe: false,
+        unsetNote: null,
       });
     } else {
       resolved = resolveOptionalSetting(raw, { name });

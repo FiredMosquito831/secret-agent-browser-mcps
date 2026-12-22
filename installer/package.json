@@ -1,6 +1,6 @@
 {
   "name": "secret-agent-browser-mcps",
-  "version": "1.5.10",
+  "version": "1.5.11",
   "description": "Installer and CLI for secret-agent-browser MCP harness entries (Phase 1 writers).",
   "repository": {
     "type": "git",

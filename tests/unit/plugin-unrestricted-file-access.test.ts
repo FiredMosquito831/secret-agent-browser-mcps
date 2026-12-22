@@ -137,6 +137,7 @@ describe('launcher child environment', () => {
         CLOAK_PLAYWRIGHT_MCP_HUMANIZE: 'true',
         CLOAK_PLAYWRIGHT_MCP_HUMAN_PRESET: 'default',
         CLOAK_PLAYWRIGHT_MCP_RELEASE_CHANNEL: 'stable',
+        CLOAK_PLAYWRIGHT_MCP_GEOIP_PROXY_MATCH: 'false',
       },
       camoufox: {
         CLAUDE_PLUGIN_DATA: 'D:/scratch/plugin-data',
