@@ -4654,7 +4654,7 @@ function deadBackendToolError(name) {
   return (
     `Cannot call "${String(name)}": ${description.endsWith('.') ? description.slice(0, -1) : description}.${why} ` +
     'The call was not sent. Fix the cause named in browser_engine_status.lastError and call again, or ' +
-    'restart Claude Code; at most one automatic restart runs every 5 minutes.'
+    'restart the MCP server; at most one automatic restart runs every 5 minutes.'
   );
 }
 
@@ -6408,13 +6408,13 @@ function respondProfiles(id, args) {
         state.profile.isolation === 'isolated'
           ? 'The default profile is written; this server started with profile_isolation "isolated", so it ' +
             'uses no profile and the pointer has no effect on this session. It applies at the next server ' +
-            'start once profile_isolation is "shared" or "workspace"; restart Claude Code to use it.'
+            'start once profile_isolation is "shared" or "workspace"; restart the MCP server to use it.'
           : state.profile.onLockedIsolated === true
             ? 'The default profile is written; this server started with no profile because on_locked is ' +
               '"isolated" and the profile it resolved was in use, so the pointer has no effect on this ' +
               'session. It applies at the next server start.'
             : 'The default profile is written and applies at the next server start; this session keeps its ' +
-              'current profile and no browser was started or restarted. Restart Claude Code to use it.',
+              'current profile and no browser was started or restarted. Restart the MCP server to use it.',
       brokerVersion: BROKER_VERSION,
     });
     return;
@@ -7125,7 +7125,7 @@ function handleClientRequest(message, rawLine) {
         sendToolError(
           id,
           `Tool "${name}" is hidden by the "${state.toolProfile}" tool profile (support: ${support}). ` +
-            'Set "Tool profile" (tool_profile) to "full" and restart Claude Code to expose it.',
+            'Set "Tool profile" (tool_profile) to "full" and restart the MCP server to expose it.',
         );
         return;
       }
@@ -7133,7 +7133,7 @@ function handleClientRequest(message, rawLine) {
     if (typeof name === 'string' && state.disabled.has(name)) {
       sendToolError(
         id,
-        `Tool "${name}" is disabled by the secret-agent-browser-mcps collection. Remove it from the "disabled_tools" setting and restart Claude Code to use it.`,
+        `Tool "${name}" is disabled by the secret-agent-browser-mcps collection. Remove it from the "disabled_tools" setting and restart the MCP server to use it.`,
       );
       return;
     }

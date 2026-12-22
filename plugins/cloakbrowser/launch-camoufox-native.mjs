@@ -315,7 +315,7 @@ async function provisionCommand(env, spec) {
   if (!isFile(command)) {
     throw new Error(
       `the provisioned venv ${venv.venv} does not contain the mcp-camoufox console script. ` +
-        'Remove that venv and restart Claude Code to reprovision it.',
+        'Remove that venv and restart the MCP server to reprovision it.',
     );
   }
   log(`provisioned ${spec} from PyPI into ${venv.venv}`);
@@ -326,7 +326,7 @@ function provisioningHelp(env, spec, error) {
   return (
     `mcp-camoufox could not be provisioned (${error.message}) and no mcp-camoufox executable was found ` +
     `on PATH or in ~/.local/bin. Set CAMOUFOX_NATIVE_COMMAND to the executable, or install it yourself ` +
-    `with "uv tool install ${spec}" (or "pipx install ${spec}"), then restart Claude Code. ` +
+    `with "uv tool install ${spec}" (or "pipx install ${spec}"), then restart the MCP server. ` +
     'The plugin fetches this package from PyPI at first start; it never bundles or redistributes it ' +
     '(licence FSL-1.1-MIT).'
   );

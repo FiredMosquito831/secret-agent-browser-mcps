@@ -543,7 +543,7 @@ describe('requiredEnv, runtime and capability facts', () => {
         env: 'KAMELEO_PROFILE_ID',
         reason:
           'The kameleo engine needs a profile ID. Set "Kameleo profile ID" (kameleo_profile_id) ' +
-          'in the cloakbrowser plugin configuration and restart Claude Code.',
+          'in the cloakbrowser plugin configuration and restart the MCP server.',
       },
     ]);
     expect(registry.firstMissingRequiredEnv(kameleo, {})).toContain('needs a profile ID');
@@ -877,7 +877,7 @@ describe('generated browser_engine options', () => {
   it('keeps the 2.0.0 engine-change help text for the two shipped engines', () => {
     expect(registry.engineChangeHelp(['cloak', 'playwright'])).toBe(
       'Set the "Browser engine" (browser_engine) option in the cloakbrowser plugin configuration to ' +
-        "'cloak' or 'playwright', then restart Claude Code. The engine is resolved when the MCP server starts; " +
+        "'cloak' or 'playwright', then restart the MCP server. The engine is resolved when the MCP server starts; " +
         'it cannot be switched inside a running session.',
     );
   });

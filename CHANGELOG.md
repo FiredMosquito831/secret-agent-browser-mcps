@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Explicit `--prune-previous` (with optional `--keep <N>`) for retained `copy-keep` `.previous-*` profile trees, and harness-neutral `"restart the MCP server"` wording in `shared/core/` (plugins **2.31.9**, installer **1.5.10**):
+  - `shared/core/lib/profile.mjs` & `shared/core/scripts/profile-copy.mjs`: added `prunePreviousTrees()` and explicit `--prune-previous [--keep <N>]` CLI mode (never automatic; `--prune` still leaves `.previous-*` trees untouched). Scans `<dataDir>/profiles/<engine>/` for `<name>.previous-<YYYYMMDD-HHMMSS>` (and `-2`, etc.) directories, refuses to delete any tree whose bridge lock blocks start (`live` or `invalid`) or whose engine lock is `live`, retains the `N` newest trees per base profile when `--keep <N>` is given (default `0`), and supports `--dry-run` and `--json`.
+  - `shared/core/` & `plugins/cloakbrowser/engines/kameleo.json`: replaced all 26 user-facing hardcoded `"restart Claude Code"` strings in `shared/core/` (plus the synced `requiredEnv[0].reason` in `kameleo.json`) with harness-neutral `"restart the MCP server"` / `"Restart the MCP server"` wording.
+
 ### Fixed
 
 - Single-pass `camoufox_entry.py` config merge, `clearOnShutdown_v2.openWindows`, `TargetRegistry.js` window/close guards, and batched overlay lease sweep (plugins **2.31.8**, installer **1.5.9**):

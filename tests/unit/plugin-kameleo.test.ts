@@ -139,7 +139,7 @@ const profileNames = registry.availableProfileNames(profiles);
 
 const MISSING_PROFILE_REASON =
   'The kameleo engine needs a profile ID. Set "Kameleo profile ID" (kameleo_profile_id) ' +
-  'in the cloakbrowser plugin configuration and restart Claude Code.';
+  'in the cloakbrowser plugin configuration and restart the MCP server.';
 
 const PARTIAL = ['browser_close', 'browser_start_tracing', 'browser_stop_tracing'];
 const UNKNOWN = [
@@ -173,7 +173,7 @@ describe('kameleo manifest', () => {
     expect(manifest.requiredEnv).toEqual([{ env: 'KAMELEO_PROFILE_ID', reason: MISSING_PROFILE_REASON }]);
     expect(launcherSource).toContain('The kameleo engine needs a profile ID.');
     expect(launcherSource).toContain('(kameleo_profile_id)');
-    expect(launcherSource).toContain('in the cloakbrowser plugin configuration and restart Claude Code.');
+    expect(launcherSource).toContain('in the cloakbrowser plugin configuration and restart the MCP server.');
     expect(MISSING_PROFILE_REASON).toContain('kameleo_profile_id');
   });
 

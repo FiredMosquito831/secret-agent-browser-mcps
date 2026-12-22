@@ -18,7 +18,7 @@
   "requiredEnv": [
     {
       "env": "KAMELEO_PROFILE_ID",
-      "reason": "The kameleo engine needs a profile ID. Set \"Kameleo profile ID\" (kameleo_profile_id) in the cloakbrowser plugin configuration and restart Claude Code."
+      "reason": "The kameleo engine needs a profile ID. Set \"Kameleo profile ID\" (kameleo_profile_id) in the cloakbrowser plugin configuration and restart the MCP server."
     }
   ],
   "systemDependencies": [

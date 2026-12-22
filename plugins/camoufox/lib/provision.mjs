@@ -868,7 +868,7 @@ function holderRefusalMessage(name, venvDir, probe, lease) {
 function holderRemedy(name, probe, lease) {
   const who = lease?.pid === null || lease?.pid === undefined ? '' : ` (pid ${lease.pid})`;
   return (
-    `Close the Claude Code session that is running the ${name} runtime${who}, then restart Claude Code. ` +
+    `Close the Claude Code session that is running the ${name} runtime${who}, then restart the MCP server. ` +
     'The existing runtime was left untouched.'
   );
 }
@@ -1133,7 +1133,7 @@ export function ensureVenv(options = {}) {
   if (created === null || created.status !== 0) {
     discardTemp();
     const message = `uv venv failed for ${venvDir}: ${stderrTail(created?.stderr)}`;
-    record('failed', message, 'Check the disk and the network, then restart Claude Code to retry.', null);
+    record('failed', message, 'Check the disk and the network, then restart the MCP server to retry.', null);
     throw new Error(message);
   }
   const install = run(uv.command, ['pip', 'install', '--python', temporaryPaths.python, ...packages], {
@@ -1142,7 +1142,7 @@ export function ensureVenv(options = {}) {
   if (install === null || install.status !== 0) {
     discardTemp();
     const message = `uv pip install failed for ${packages.join(', ')}: ${stderrTail(install?.stderr)}`;
-    record('failed', message, 'Check the network, then restart Claude Code to retry.', null);
+    record('failed', message, 'Check the network, then restart the MCP server to retry.', null);
     throw new Error(message);
   }
   const missing = missingPackages(temporary, packages, platform);
@@ -1151,7 +1151,7 @@ export function ensureVenv(options = {}) {
     const message =
       `the provisioned venv ${venvDir} does not contain ${missing.join(', ')}; ` +
       'refusing to start a mismatched runtime.';
-    record('failed', message, 'Restart Claude Code to rebuild the runtime.', null);
+    record('failed', message, 'Restart the MCP server to rebuild the runtime.', null);
     throw new Error(message);
   }
   // The commit point of the build, and the last byte written into the new tree. It
@@ -1192,8 +1192,8 @@ export function ensureVenv(options = {}) {
       const message =
         `cannot move the unusable ${name} runtime ${venvDir} aside ` +
         `(${error?.code ?? error?.message ?? 'unknown error'}); it is left in place. ` +
-        'Restart Claude Code to retry.';
-      record('failed', message, 'Restart Claude Code to retry.', null);
+        'Restart the MCP server to retry.';
+      record('failed', message, 'Restart the MCP server to retry.', null);
       throw new Error(message);
     }
   }
@@ -1219,8 +1219,8 @@ export function ensureVenv(options = {}) {
         : '; the previous generation was kept';
     const message =
       `cannot move the new ${name} runtime into ${venvDir} ` +
-      `(${error?.code ?? error?.message ?? 'unknown error'})${kept}. Restart Claude Code to retry.`;
-    record('failed', message, 'Restart Claude Code to retry.', null);
+      `(${error?.code ?? error?.message ?? 'unknown error'})${kept}. Restart the MCP server to retry.`;
+    record('failed', message, 'Restart the MCP server to retry.', null);
     throw new Error(message);
   }
   if (aside !== null) {
@@ -1314,7 +1314,7 @@ function npmHolderMessage(dir, lease) {
       : ` by another Claude Code session (pid ${lease.pid})`;
   const fix =
     lease?.source === 'unknown' && lease?.path
-      ? `; delete ${path.basename(lease.path)} in it if nothing runs from it, then restart Claude Code. The existing runtime was left untouched.`
+      ? `; delete ${path.basename(lease.path)} in it if nothing runs from it, then restart the MCP server. The existing runtime was left untouched.`
       : '; close that Claude Code session and restart. The existing runtime was left untouched.';
   const message = `the plugin runtime ${dir} is in use${who}${fix}`;
   return message.length <= HOLDER_MESSAGE_LIMIT
@@ -1480,7 +1480,7 @@ export function ensureNpmRuntime(options = {}) {
       discardTemporary();
       throw new Error(
         `cannot move the existing plugin runtime ${dir} aside (${error?.code ?? error?.message ?? 'unknown error'}); ` +
-          'it is left in place. Restart Claude Code to retry.',
+          'it is left in place. Restart the MCP server to retry.',
       );
     }
   }
@@ -1501,7 +1501,7 @@ export function ensureNpmRuntime(options = {}) {
     discardTemporary();
     throw new Error(
       `cannot move the new plugin runtime into ${dir} (${error?.code ?? error?.message ?? 'unknown error'})` +
-        `${old === null ? '' : `; the complete trees are at ${dir} and ${old}`}. Restart Claude Code to retry.`,
+        `${old === null ? '' : `; the complete trees are at ${dir} and ${old}`}. Restart the MCP server to retry.`,
     );
   }
   // The old tree is deleted only on a later successful, unheld start, so an

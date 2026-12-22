@@ -34,7 +34,7 @@ const DEFAULT_ENDPOINT_TEMPLATE = 'ws://127.0.0.1:5050/playwright/{profileId}';
 // test keeps the two in sync.
 const MISSING_PROFILE_REASON =
   'The kameleo engine needs a profile ID. Set "Kameleo profile ID" (kameleo_profile_id) ' +
-  'in the cloakbrowser plugin configuration and restart Claude Code.';
+  'in the cloakbrowser plugin configuration and restart the MCP server.';
 
 const TOOL_GROUPS = [
   ['vision', 'CLOAK_TOOL_GROUP_VISION'],
@@ -196,7 +196,7 @@ function ensureRuntime(env, spec) {
     locate: locateMcpCli,
     missingAfterInstallError: (dir) =>
       `The plugin runtime in ${dir} does not contain @playwright/mcp/cli.js after installing ${spec}. ` +
-      'Remove that runtime directory and restart Claude Code, or switch the engine to cloak once to reprovision it.',
+      'Remove that runtime directory and restart the MCP server, or switch the engine to cloak once to reprovision it.',
   });
   return runtime.cli;
 }

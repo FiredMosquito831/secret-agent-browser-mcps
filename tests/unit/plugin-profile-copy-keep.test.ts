@@ -17,6 +17,7 @@ import process from 'node:process';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
+import { holdEngineLock } from '@tests/helpers/engine-lock-holder.js';
 
 // profile_isolation=copy-keep (2.13.0). Same session as "copy" plus a whole-tree
 // swap on a clean close: the base becomes <base>.previous-<stamp> (retained) and
@@ -472,7 +473,7 @@ describe('copy-keep as a profile_isolation value', () => {
       expect(setting.description).toContain('previous-');
       expect(setting.description).toContain('never deleted automatically');
       expect(setting.description).not.toContain('in memory');
-      expect(manifest.version).toBe('2.31.8');
+      expect(manifest.version).toBe('2.31.9');
     }
     // 2.24.0 appended "session" to the same setting (see
     // plugin-profile-session.test.ts); every earlier value keeps its position.
@@ -1170,11 +1171,176 @@ describe('broker copy-keep mode', () => {
     expect(existsSync(leftover)).toBe(false);
     expect(existsSync(previousTree)).toBe(true);
     expect(readFileSync(path.join(previousTree, 'old.txt'), 'utf8')).toBe('old-base\n');
-    // The help text states the retention rule.
+    // The help text states the retention rule and explicit --prune-previous.
     const help = spawnSync(process.execPath, [copyScriptPath, '--help'], { encoding: 'utf8' });
     expect(help.status).toBe(0);
     expect(help.stdout).toContain('copy-keep');
     expect(help.stdout).toContain('previous-');
+    expect(help.stdout).toContain('--prune-previous');
+  });
+
+  it('prunes unlocked previous trees explicitly with --prune-previous, --dry-run, --keep, and --json', () => {
+    const dataDir = tempRoot('keep-prune-prev-');
+    const profilesRoot = path.join(dataDir, 'profiles', 'cloak');
+    const activeBase = path.join(profilesRoot, 'alice');
+    const aliceOld = path.join(profilesRoot, 'alice.previous-20260101-010101');
+    const aliceMid = path.join(profilesRoot, 'alice.previous-20260102-010101');
+    const aliceMid2 = path.join(profilesRoot, 'alice.previous-20260102-010101-2');
+    const aliceNew = path.join(profilesRoot, 'alice.previous-20260103-010101');
+    const bobOld = path.join(profilesRoot, 'bob.previous-20260101-010101');
+    const aliceLocked = path.join(profilesRoot, 'alice.previous-20260101-000001');
+    const aliceInvalidLock = path.join(profilesRoot, 'alice.previous-20260101-000002');
+    const sessionCopy = path.join(profilesRoot, '.sessions', 'alice-20260101-010102-999');
+
+    for (const dir of [
+      activeBase,
+      aliceOld,
+      aliceMid,
+      aliceMid2,
+      aliceNew,
+      bobOld,
+      aliceLocked,
+      aliceInvalidLock,
+      sessionCopy,
+    ]) {
+      writeFile(path.join(dir, 'data.txt'), path.basename(dir));
+    }
+    writeFile(
+      profile.profileLockPath(aliceLocked),
+      JSON.stringify({ pid: process.pid, createdAt: '2026-01-01T00:00:00.000Z', userDataDir: aliceLocked }),
+    );
+    writeFile(profile.profileLockPath(aliceInvalidLock), '{not-json');
+
+    const runPrev = (extra: string[] = []) =>
+      spawnSync(
+        process.execPath,
+        [copyScriptPath, '--prune-previous', '--engine', 'cloak', '--data-dir', dataDir, '--json', ...extra],
+        { encoding: 'utf8' },
+      );
+
+    // Dry run reports what would be removed without deleting anything.
+    const dry = runPrev(['--dry-run', '--keep', '1']);
+    expect(dry.status).toBe(0);
+    const dryPayload = JSON.parse(dry.stdout) as {
+      ok: boolean;
+      dryRun: boolean;
+      engine: string;
+      profilesRoot: string;
+      keep: number;
+      trees: { name: string; state: string; reason: string | null }[];
+      removed: { name: string; path: string }[];
+      kept: { name: string; state: string; reason: string | null }[];
+      failed: unknown[];
+    };
+    expect(dryPayload).toMatchObject({
+      ok: true,
+      dryRun: true,
+      engine: 'cloak',
+      profilesRoot,
+      keep: 1,
+      failed: [],
+    });
+    expect(dryPayload.removed.map((t) => t.name)).toEqual([
+      'alice.previous-20260102-010101-2',
+      'alice.previous-20260102-010101',
+      'alice.previous-20260101-010101',
+    ]);
+    expect(dryPayload.kept.map((t) => [t.name, t.reason])).toEqual([
+      ['alice.previous-20260103-010101', 'keep'],
+      ['alice.previous-20260101-000002', 'locked'],
+      ['alice.previous-20260101-000001', 'locked'],
+      ['bob.previous-20260101-010101', 'keep'],
+    ]);
+    for (const dir of [aliceOld, aliceMid, aliceMid2, aliceNew, bobOld, aliceLocked, aliceInvalidLock]) {
+      expect(existsSync(dir)).toBe(true);
+    }
+
+    // Real prune with --keep 1 removes older unlocked trees per base, skips locked, leaves active & .sessions.
+    const keepOne = runPrev(['--keep', '1']);
+    expect(keepOne.status).toBe(0);
+    const keepOnePayload = JSON.parse(keepOne.stdout) as typeof dryPayload;
+    expect(keepOnePayload.dryRun).toBe(false);
+    expect(keepOnePayload.removed.map((t) => t.name)).toEqual([
+      'alice.previous-20260102-010101-2',
+      'alice.previous-20260102-010101',
+      'alice.previous-20260101-010101',
+    ]);
+    expect(existsSync(aliceOld)).toBe(false);
+    expect(existsSync(aliceMid)).toBe(false);
+    expect(existsSync(aliceMid2)).toBe(false);
+    expect(existsSync(aliceNew)).toBe(true);
+    expect(existsSync(bobOld)).toBe(true);
+    expect(existsSync(aliceLocked)).toBe(true);
+    expect(existsSync(aliceInvalidLock)).toBe(true);
+    expect(existsSync(activeBase)).toBe(true);
+    expect(existsSync(sessionCopy)).toBe(true);
+
+    // Real prune with default keep (0) removes remaining unlocked trees, still skips locked ones.
+    const keepZero = runPrev();
+    expect(keepZero.status).toBe(0);
+    const keepZeroPayload = JSON.parse(keepZero.stdout) as typeof dryPayload;
+    expect(keepZeroPayload.keep).toBe(0);
+    expect(keepZeroPayload.removed.map((t) => t.name)).toEqual([
+      'alice.previous-20260103-010101',
+      'bob.previous-20260101-010101',
+    ]);
+    expect(existsSync(aliceNew)).toBe(false);
+    expect(existsSync(bobOld)).toBe(false);
+    expect(existsSync(aliceLocked)).toBe(true);
+    expect(existsSync(aliceInvalidLock)).toBe(true);
+    expect(existsSync(activeBase)).toBe(true);
+    expect(existsSync(sessionCopy)).toBe(true);
+
+    // Argument validation errors exit 2.
+    expect(
+      spawnSync(process.execPath, [copyScriptPath, '--prune', '--prune-previous'], { encoding: 'utf8' })
+        .status,
+    ).toBe(2);
+    expect(
+      spawnSync(process.execPath, [copyScriptPath, '--prune-previous', '--keep', '-1'], { encoding: 'utf8' })
+        .status,
+    ).toBe(2);
+    expect(
+      spawnSync(process.execPath, [copyScriptPath, '--prune-previous', '--keep', 'abc'], { encoding: 'utf8' })
+        .status,
+    ).toBe(2);
+    expect(
+      spawnSync(process.execPath, [copyScriptPath, '--prune', '--keep', '1'], { encoding: 'utf8' }).status,
+    ).toBe(2);
+  });
+
+  it.skipIf(process.platform !== 'win32')('skips previous trees whose engine lock is live', async (t) => {
+    const dataDir = tempRoot('keep-prune-prev-engine-');
+    const profilesRoot = path.join(dataDir, 'profiles', 'cloak');
+    const lockedPrev = path.join(profilesRoot, 'alice.previous-20260101-010101');
+    const freePrev = path.join(profilesRoot, 'alice.previous-20260102-010101');
+    writeFile(path.join(lockedPrev, 'lockfile'), '');
+    writeFile(path.join(freePrev, 'data.txt'), 'free');
+    const holder = await holdEngineLock(t, {
+      file: path.join(lockedPrev, 'lockfile'),
+      profileDir: lockedPrev,
+      descriptor: { file: 'lockfile', owner: 'exclusive-open-write' },
+    });
+    try {
+      const res = spawnSync(
+        process.execPath,
+        [copyScriptPath, '--prune-previous', '--engine', 'cloak', '--data-dir', dataDir, '--json'],
+        { encoding: 'utf8' },
+      );
+      expect(res.status).toBe(0);
+      const payload = JSON.parse(res.stdout) as {
+        removed: { name: string }[];
+        kept: { name: string; reason: string | null }[];
+      };
+      expect(payload.removed.map((entry) => entry.name)).toEqual(['alice.previous-20260102-010101']);
+      expect(payload.kept.map((entry) => [entry.name, entry.reason])).toEqual([
+        ['alice.previous-20260101-010101', 'locked'],
+      ]);
+      expect(existsSync(lockedPrev)).toBe(true);
+      expect(existsSync(freePrev)).toBe(false);
+    } finally {
+      await holder.stop();
+    }
   });
 
   it('leaves shared, workspace, isolated and copy payloads without copy-keep keys', async () => {
