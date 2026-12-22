@@ -627,7 +627,7 @@ function firstNote(settings) {
   return null;
 }
 
-// Resolve all 17 document-settable keys through their EXISTING validators. The
+// Resolve all 29 document-settable keys through their EXISTING validators. The
 // derived `env` is the only channel document-won values use to reach the
 // launcher; process.env itself is never mutated and the plugin path gets the
 // original object back, byte for byte. browser_engine (2.28.0) is the one key

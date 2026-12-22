@@ -19,7 +19,7 @@ import {
 } from './commands.mjs';
 import { initialState, isInteractive, loadManifestEntries, runTui } from './tui.mjs';
 
-export const VERSION_TEXT = `secret-agent-browser-mcps ${CLI_VERSION} (Phase 1 writers; plugin tree bundled)`;
+export const VERSION_TEXT = `secret-agent-browser-mcps ${CLI_VERSION} (TOML/JSON/JSONC writers; plugin tree bundled)`;
 
 function collect(value, previous) {
   return [...previous, value];

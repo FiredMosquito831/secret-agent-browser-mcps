@@ -1395,8 +1395,8 @@ export async function applyPasswordManager(options) {
 // them without a rewrite; nothing in production calls `applyPerUserPolicyFile`.
 export const PASSWORD_MANAGER_WINDOWS_DEAD_PATH_NOTE =
   'Saved logins: this Camoufox build has no readable per-user Firefox policy directory on Windows, so no policy ' +
-  'file is written, no verification browser runs and the setting stays off. The plugin-owned overlay build (not ' +
-  'yet shipped) is the future route.';
+  'file is written, no verification browser runs and the setting stays off. The plugin-owned overlay build ' +
+  '(shipped since 2.17.0) is the active route.';
 
 export function expectedPerUserDir(localAppData) {
   return path.join(localAppData, 'Camoufox', 'Camoufox');
