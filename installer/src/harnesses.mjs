@@ -143,13 +143,23 @@ export async function resolveTarget(harnessId, options = {}, context) {
   if (harness.managed) {
     return { ...base, path: null, pathSource: 'plugin-managed', managed: true, refused: false };
   }
-  const refusal = context.platform === 'win32' ? windowsRefusal(harness.id) : null;
-  if (refusal) {
-    return { ...base, path: null, pathSource: 'UNVERIFIED', refused: true, message: refusal };
-  }
   const home = context.homedir;
   const env = context.env;
   const project = options.project ? resolve(context.cwd, options.project) : context.cwd;
+  const hasExplicitEnv = (name) => typeof env[name] === 'string' && env[name].trim() !== '';
+  const needsWindowsRefusal =
+    context.platform === 'win32' &&
+    ((harness.id === 'opencode' && scope === 'user' && !hasExplicitEnv('XDG_CONFIG_HOME')) ||
+      (harness.id === 'hermes' && !hasExplicitEnv('HERMES_HOME')));
+  if (needsWindowsRefusal) {
+    return {
+      ...base,
+      path: null,
+      pathSource: 'UNVERIFIED',
+      refused: true,
+      message: windowsRefusal(harness.id),
+    };
+  }
   let path;
   let pathSource;
   if (harness.id === 'codex') {

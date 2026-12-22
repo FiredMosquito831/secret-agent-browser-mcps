@@ -49,6 +49,12 @@ export const CORE_FILES = Object.freeze([
 
 export const CORE_ROOT = 'shared/core';
 export const PLUGINS_ROOT = 'plugins';
+export const INSTALLER_ROOT = 'installer';
+export const INSTALLER_VENDOR_ROOT = 'installer/vendor';
+export const VENDOR_FILES = Object.freeze(
+  CORE_FILES.filter((relative) => relative === 'engine-registry.mjs' || relative.startsWith('lib/')),
+);
+const VENDOR_FILE_SET = new Set(VENDOR_FILES);
 export const PLUGIN_CONFIG_FILE = 'plugin-config.json';
 export const PROFILES_FILE = 'engines/profiles.json';
 // The universal plugin owns the canonical engine manifests.
@@ -247,6 +253,107 @@ function comparePlugin(root, plugin) {
   return { checked, errors };
 }
 
+function listVendorFiles(root) {
+  const vendorDir = path.join(root, INSTALLER_VENDOR_ROOT);
+  const found = [];
+  function walk(current, prefix) {
+    let entries;
+    try {
+      entries = readdirSync(current, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        walk(full, relative);
+      } else if (entry.isFile()) {
+        found.push(relative);
+      }
+    }
+  }
+  walk(vendorDir, '');
+  return found.sort();
+}
+
+function compareVendor(root) {
+  if (!existsSync(path.join(root, INSTALLER_ROOT))) {
+    return { checked: 0, errors: [] };
+  }
+  const errors = [];
+  let checked = 0;
+  for (const relative of VENDOR_FILES) {
+    const source = path.join(root, CORE_ROOT, relative);
+    const destination = path.join(root, INSTALLER_VENDOR_ROOT, relative);
+    checked += 1;
+    if (!existsSync(source)) {
+      continue;
+    }
+    if (!existsSync(destination)) {
+      errors.push(`${INSTALLER_VENDOR_ROOT}/${relative} is missing (run --write)`);
+      continue;
+    }
+    const expectedBytes = readFileSync(source);
+    const actualBytes = readFileSync(destination);
+    if (!expectedBytes.equals(actualBytes)) {
+      errors.push(`${INSTALLER_VENDOR_ROOT}/${relative} differs from ${CORE_ROOT}/${relative} (run --write)`);
+    }
+  }
+  for (const relative of listVendorFiles(root)) {
+    if (!VENDOR_FILE_SET.has(relative)) {
+      errors.push(
+        `${INSTALLER_VENDOR_ROOT}/${relative} is orphaned (not in VENDOR_FILES; run --write to remove it)`,
+      );
+    }
+  }
+  return { checked, errors };
+}
+
+function removeEmptyDirectories(dir, stopAt) {
+  let current = dir;
+  while (path.resolve(current) !== path.resolve(stopAt)) {
+    let entries;
+    try {
+      entries = readdirSync(current);
+    } catch {
+      return;
+    }
+    if (entries.length > 0) {
+      return;
+    }
+    rmSync(current, { recursive: true, force: true });
+    current = path.dirname(current);
+  }
+}
+
+function writeVendorFiles(root, written, removed) {
+  if (!existsSync(path.join(root, INSTALLER_ROOT))) {
+    return;
+  }
+  const vendorDir = path.join(root, INSTALLER_VENDOR_ROOT);
+  for (const relative of VENDOR_FILES) {
+    const source = path.join(root, CORE_ROOT, relative);
+    const destination = path.join(vendorDir, relative);
+    const expectedBytes = readFileSync(source);
+    if (existsSync(destination) && expectedBytes.equals(readFileSync(destination))) {
+      continue;
+    }
+    mkdirSync(path.dirname(destination), { recursive: true });
+    writeFileSync(destination, expectedBytes);
+    written.push(`${INSTALLER_VENDOR_ROOT}/${relative}`);
+  }
+  for (const relative of listVendorFiles(root)) {
+    if (VENDOR_FILE_SET.has(relative)) {
+      continue;
+    }
+    const target = path.join(vendorDir, relative);
+    rmSync(target, { force: true });
+    removeEmptyDirectories(path.dirname(target), vendorDir);
+    removed.push(`${INSTALLER_VENDOR_ROOT}/${relative}`);
+  }
+}
+
 /**
  * Compare every plugin's generated files with the canonical sources.
  *
@@ -261,6 +368,9 @@ export function checkPluginCore(root = REPO_ROOT) {
     checked += result.checked;
     errors.push(...result.errors);
   }
+  const vendorResult = compareVendor(root);
+  checked += vendorResult.checked;
+  errors.push(...vendorResult.errors);
   return { ok: errors.length === 0, plugins: plugins.map((plugin) => plugin.name), checked, errors };
 }
 
@@ -308,6 +418,7 @@ export function writePluginCore(root = REPO_ROOT) {
     writePluginFiles(root, plugin, written);
     removeUndeclaredEngines(root, plugin, removed);
   }
+  writeVendorFiles(root, written, removed);
   const verification = checkPluginCore(root);
   return { ok: verification.ok, written, removed, errors: verification.errors };
 }
@@ -329,7 +440,7 @@ function main() {
       process.exit(1);
     }
     log(
-      `${result.plugins.length} plugin(s), ${result.checked} file(s) byte-identical to ${CORE_ROOT} and the universal engine manifests`,
+      `${result.plugins.length} plugin(s), ${result.checked} file(s) byte-identical to ${CORE_ROOT}, the universal engine manifests, and ${INSTALLER_VENDOR_ROOT}`,
     );
     return;
   }

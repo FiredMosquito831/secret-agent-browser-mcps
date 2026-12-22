@@ -3,8 +3,9 @@
 // SHA-256 hashes. --check verifies the committed sources against that manifest.
 import { createHash } from 'node:crypto';
 import { cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { VENDOR_FILES } from '../../scripts/sync-plugin-core.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const REPO = resolve(ROOT, '..');
@@ -49,21 +50,25 @@ async function vendoredHashes() {
 
 async function canonicalHashes() {
   const result = {};
-  for (const file of await listFiles(join(REPO, 'shared', 'core', 'lib'))) {
-    result[`vendor/lib/${file}`] = sha256(await readFile(join(REPO, 'shared', 'core', 'lib', file)));
+  for (const file of VENDOR_FILES) {
+    result[`vendor/${file}`] = sha256(await readFile(join(REPO, 'shared', 'core', file)));
   }
-  result['vendor/engine-registry.mjs'] = sha256(
-    await readFile(join(REPO, 'shared', 'core', 'engine-registry.mjs')),
-  );
   return result;
 }
 
 async function main() {
   const manifest = JSON.parse(await readFile(join(PLUGIN, '.claude-plugin', 'plugin.json'), 'utf8'));
   const pkg = JSON.parse(await readFile(join(ROOT, 'package.json'), 'utf8'));
-  const engineDir = join(DIST, 'engine', manifest.version);
+  const engineRoot = join(DIST, 'engine');
+  const engineDir = join(engineRoot, manifest.version);
   const checkOnly = process.argv.includes('--check');
   if (!checkOnly) {
+    await mkdir(engineRoot, { recursive: true });
+    for (const entry of await readdir(engineRoot, { withFileTypes: true })) {
+      if (entry.name !== manifest.version) {
+        await rm(join(engineRoot, entry.name), { recursive: true, force: true });
+      }
+    }
     await rm(engineDir, { recursive: true, force: true });
     await mkdir(engineDir, { recursive: true });
     await cp(PLUGIN, engineDir, { recursive: true, filter: (source) => !EXCLUDED.test(source) });
@@ -100,10 +105,25 @@ async function main() {
     );
     throw new Error(`bundle drift: ${changed.join(', ') || 'file set changed'}`);
   }
+  const engineEntries = await readdir(engineRoot, { withFileTypes: true });
+  const staleEngines = engineEntries
+    .map((entry) => entry.name)
+    .filter((name) => name !== manifest.version)
+    .sort();
+  if (staleEngines.length > 0) {
+    throw new Error(
+      `stale engine dir(s) under dist/engine: ${staleEngines.join(', ')}; rerun npm --prefix installer run build`,
+    );
+  }
   const vendored = await vendoredHashes();
   const canonical = await canonicalHashes();
   for (const [key, value] of Object.entries(canonical)) {
     if (vendored[key] !== value) throw new Error(`vendored ${key} is not byte-identical to shared/core`);
+  }
+  for (const key of Object.keys(vendored)) {
+    if (!Object.hasOwn(canonical, key)) {
+      throw new Error(`vendored ${key} is orphaned (not in shared/core VENDOR_FILES)`);
+    }
   }
   const shim = await readFile(join(DIST, 'bin', 'run.mjs'), 'utf8');
   if (!shim.startsWith('#!/usr/bin/env node\n')) throw new Error('dist/bin/run.mjs lost its node shebang');

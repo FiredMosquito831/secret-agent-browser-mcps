@@ -413,6 +413,7 @@ export async function installResult(options, context) {
     }
   }
   const writes = [];
+  let settingsWritten = [];
   if (!options.dryRun && !alreadyCurrent && bundle) {
     const materialised = await materialise({ dataRoot: root.path, bundle, hooks: options.hooks });
     writes.push(materialised.write);
@@ -426,6 +427,7 @@ export async function installResult(options, context) {
         hooks: options.hooks,
       });
       writes.push(written.write);
+      settingsWritten = settings;
     }
     const entryKey = `${harness.id}:${scope}:${name}`;
     const priorManifest = await readManifest(root.path);
@@ -486,6 +488,13 @@ export async function installResult(options, context) {
     });
     if (written.write) writes.push(written.write);
   }
+  const warnings =
+    target.pathSource === 'derived' ? [`${target.path} is derived from ~, not documented upstream.`] : [];
+  if (!options.dryRun && alreadyCurrent && settings.length > 0) {
+    warnings.push(
+      'Entry is already current; --config values were not written. Run `sabm configure --set` to update settings.',
+    );
+  }
   return success('install', {
     dryRun: Boolean(options.dryRun),
     harness: harness.id,
@@ -508,9 +517,8 @@ export async function installResult(options, context) {
           path: join(root.path, 'engine', bundle.pluginVersion),
         }
       : null,
-    settingsWritten: settings,
-    warnings:
-      target.pathSource === 'derived' ? [`${target.path} is derived from ~, not documented upstream.`] : [],
+    settingsWritten,
+    warnings,
     next,
     dataRoot: root.path,
     dataRootSource: root.source,

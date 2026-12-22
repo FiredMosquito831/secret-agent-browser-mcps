@@ -22,6 +22,8 @@ interface SyncModule {
   CORE_FILES: readonly string[];
   CORE_ROOT: string;
   PLUGINS_ROOT: string;
+  INSTALLER_VENDOR_ROOT: string;
+  VENDOR_FILES: readonly string[];
   checkPluginCore(root: string): CheckResult;
   writePluginCore(root: string): WriteResult;
 }
@@ -41,11 +43,16 @@ afterEach(() => {
   }
 });
 
-function createTempRoot(): string {
+function createTempRoot(includeInstaller = false): string {
   const root = mkdtempSync(path.join(tmpdir(), 'plugin-core-sync-'));
   tempRoots.push(root);
   cpSync(path.join(repoRoot, 'shared'), path.join(root, 'shared'), { recursive: true });
   cpSync(pluginsRoot, path.join(root, 'plugins'), { recursive: true });
+  if (includeInstaller) {
+    cpSync(path.join(repoRoot, 'installer', 'vendor'), path.join(root, 'installer', 'vendor'), {
+      recursive: true,
+    });
+  }
   return root;
 }
 
@@ -172,7 +179,18 @@ describe('shared plugin core', () => {
     expect(result.errors).toEqual([]);
     expect(result.ok).toBe(true);
     expect(result.plugins).toEqual(['camoufox', 'cloakbrowser']);
-    expect(result.checked).toBeGreaterThanOrEqual(sync.CORE_FILES.length * 2);
+    expect(result.checked).toBeGreaterThanOrEqual(sync.CORE_FILES.length * 2 + sync.VENDOR_FILES.length);
+  });
+
+  it('keeps installer/vendor byte-identical to shared/core VENDOR_FILES', () => {
+    expect(sync.VENDOR_FILES).toEqual(
+      sync.CORE_FILES.filter((file) => file === 'engine-registry.mjs' || file.startsWith('lib/')),
+    );
+    for (const relative of sync.VENDOR_FILES) {
+      const canonical = readFileSync(path.join(coreRoot, relative));
+      const vendored = readFileSync(path.join(repoRoot, sync.INSTALLER_VENDOR_ROOT, relative));
+      expect(vendored.equals(canonical)).toBe(true);
+    }
   });
 });
 
@@ -247,5 +265,48 @@ describe('sync --check drift detection', () => {
     const refused = sync.writePluginCore(root);
     expect(refused.ok).toBe(false);
     expect(refused.written).toEqual([]);
+  });
+
+  it('detects drift, missing files, and orphans in installer/vendor and --write repairs them', () => {
+    const root = createTempRoot(true);
+    expect(sync.checkPluginCore(root).ok).toBe(true);
+
+    const drifted = path.join(root, 'installer', 'vendor', 'lib', 'surface.mjs');
+    const original = readFileSync(drifted);
+    const mutated = Buffer.from(original);
+    mutated[0] = mutated[0] ^ 0x01;
+    writeFileSync(drifted, mutated);
+
+    const missing = path.join(root, 'installer', 'vendor', 'lib', 'reap.mjs');
+    rmSync(missing);
+
+    const orphan = path.join(root, 'installer', 'vendor', 'lib', 'nested', 'orphan.mjs');
+    writeFileSync(path.join(root, 'installer', 'vendor', 'lib', 'orphan.mjs'), '// orphan\n');
+    const nestedDir = path.dirname(orphan);
+    cpSync(
+      path.join(root, 'installer', 'vendor', 'lib', 'orphan.mjs'),
+      path.join(root, 'installer', 'vendor', 'extra.mjs'),
+    );
+
+    const check = sync.checkPluginCore(root);
+    expect(check.ok).toBe(false);
+    const joined = check.errors.join('\n');
+    expect(joined).toContain('installer/vendor/lib/surface.mjs differs from shared/core/lib/surface.mjs');
+    expect(joined).toContain('installer/vendor/lib/reap.mjs is missing');
+    expect(joined).toContain('installer/vendor/lib/orphan.mjs is orphaned');
+    expect(joined).toContain('installer/vendor/extra.mjs is orphaned');
+
+    const repaired = sync.writePluginCore(root);
+    expect(repaired.ok).toBe(true);
+    expect(repaired.written).toContain('installer/vendor/lib/surface.mjs');
+    expect(repaired.written).toContain('installer/vendor/lib/reap.mjs');
+    expect(repaired.removed).toContain('installer/vendor/lib/orphan.mjs');
+    expect(repaired.removed).toContain('installer/vendor/extra.mjs');
+    expect(readFileSync(drifted).equals(original)).toBe(true);
+    expect(existsSync(missing)).toBe(true);
+    expect(existsSync(path.join(root, 'installer', 'vendor', 'lib', 'orphan.mjs'))).toBe(false);
+    expect(existsSync(path.join(root, 'installer', 'vendor', 'extra.mjs'))).toBe(false);
+    expect(existsSync(nestedDir)).toBe(false);
+    expect(sync.checkPluginCore(root).ok).toBe(true);
   });
 });

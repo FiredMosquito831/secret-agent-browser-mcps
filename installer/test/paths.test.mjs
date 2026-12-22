@@ -64,10 +64,25 @@ test('path matrix, overrides, derived labels and Windows refusal', async () => {
 
   const win = makeContext({ homedir: tree.home, env: {}, cwd: tree.project, platform: 'win32' });
   assert.equal((await resolveTarget('opencode', { scope: 'user' }, win)).refused, true);
+  assert.equal((await resolveTarget('opencode', { scope: 'project' }, win)).refused, false);
+  assert.equal((await resolveTarget('opencode', { scope: 'project' }, win)).pathSource, 'documented');
   assert.equal((await resolveTarget('hermes', { scope: 'user' }, win)).refused, true);
   assert.equal((await resolveTarget('codex', { scope: 'user' }, win)).pathSource, 'derived');
   assert.equal((await resolveTarget('antigravity', { scope: 'user' }, win)).pathSource, 'derived');
   assert.equal((await resolveTarget('openclaw', { scope: 'user' }, win)).pathSource, 'derived');
+
+  const winExplicit = makeContext({
+    homedir: tree.home,
+    env: { XDG_CONFIG_HOME: join(tree.home, 'xdg'), HERMES_HOME: join(tree.home, 'hermes') },
+    cwd: tree.project,
+    platform: 'win32',
+  });
+  const winOpenCode = await resolveTarget('opencode', { scope: 'user' }, winExplicit);
+  assert.equal(winOpenCode.refused, false);
+  assert.equal(winOpenCode.path, join(tree.home, 'xdg', 'opencode', 'opencode.jsonc'));
+  const winHermes = await resolveTarget('hermes', { scope: 'user' }, winExplicit);
+  assert.equal(winHermes.refused, false);
+  assert.equal(winHermes.path, join(tree.home, 'hermes', 'config.yaml'));
 
   const unsupported = await invoke(['install', 'openclaw', '--scope', 'project', '--dry-run'], tree);
   assert.equal(unsupported.code, 2);

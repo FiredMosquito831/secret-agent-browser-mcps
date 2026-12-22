@@ -46,7 +46,10 @@ test('non-zero exits print exactly one sabm/1 line, even without --json', async 
   assert.equal(scope.jsonLines[0].error.kind, 'unsupported-scope');
   assert.deepEqual(scope.jsonLines[0].writes, []);
 
-  const refused = await invoke(['--print-config', 'opencode'], tree, { platform: 'win32' });
+  const refused = await invoke(['--print-config', 'opencode'], tree, {
+    platform: 'win32',
+    env: { XDG_CONFIG_HOME: '' },
+  });
   assert.equal(refused.code, 2);
   assert.equal(refused.jsonLines[0].error.kind, 'windows-path-unverified');
   assert.match(refused.jsonLines[0].error.message, /UNVERIFIED/);

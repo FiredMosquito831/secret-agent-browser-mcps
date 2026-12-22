@@ -66,9 +66,9 @@ function runPackedCli(cliDir, args, tree, extraEnv = {}) {
   return { code: result.status, stdout: result.stdout, stderr: result.stderr, jsonLines: lines };
 }
 
-test('the packed installer 1.5.7 refreshes a 1.1.4 root whose runtime is already 2.31.7', async () => {
+test('the packed installer 1.5.8 refreshes a 1.1.4 root whose runtime is already 2.31.7', async () => {
   const cliDir = await packedCli();
-  assert.equal(CLI_VERSION, '1.5.7');
+  assert.equal(CLI_VERSION, '1.5.8');
   const tree = await makeTree('codex', 'user');
   const before = await makeLegacyRoot(tree);
   assert.equal(before.pluginVersion, '2.31.7');
@@ -79,7 +79,7 @@ test('the packed installer 1.5.7 refreshes a 1.1.4 root whose runtime is already
   assert.equal(check.jsonLines[0].check, true);
   assert.deepEqual(check.jsonLines[0].writes, []);
   assert.equal(check.jsonLines[0].current.cliVersion, '1.1.4');
-  assert.equal(check.jsonLines[0].available.cliVersion, '1.5.7');
+  assert.equal(check.jsonLines[0].available.cliVersion, '1.5.8');
   assert.equal(check.jsonLines[0].available.pluginVersion, '2.31.7');
   assert.equal(
     JSON.parse(await readFile(join(tree.dataRoot, 'current.json'), 'utf8')).cliVersion,
@@ -91,7 +91,7 @@ test('the packed installer 1.5.7 refreshes a 1.1.4 root whose runtime is already
   assert.equal(updated.code, 0, updated.stderr || updated.stdout);
   assert.equal(updated.jsonLines[0].ok, true);
   assert.equal(updated.jsonLines[0].changed, true);
-  assert.equal(updated.jsonLines[0].current.cliVersion, '1.5.7');
+  assert.equal(updated.jsonLines[0].current.cliVersion, '1.5.8');
   assert.equal(updated.jsonLines[0].current.pluginVersion, '2.31.7');
   assert.equal(updated.jsonLines[0].verification.ok, true);
   assert.ok(
@@ -101,7 +101,7 @@ test('the packed installer 1.5.7 refreshes a 1.1.4 root whose runtime is already
   const current = JSON.parse(await readFile(join(tree.dataRoot, 'current.json'), 'utf8'));
   assert.deepEqual(current, {
     schema: 'sabm-current/1',
-    cliVersion: '1.5.7',
+    cliVersion: '1.5.8',
     pluginVersion: '2.31.7',
     sha256: updated.jsonLines[0].current.sha256,
   });
