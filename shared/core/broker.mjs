@@ -3122,7 +3122,7 @@ const runtimeHint = runtimeErrorHint(engine, settingsEnv);
 const profileSelection = resolveToolProfile(settingsEnv.STEALTH_TOOL_PROFILE, engine, profiles);
 
 // --- server heartbeat timeout (2.14.1) --------------------------------------
-// The camoufox wrapper (camoufox-playwright-mcp 0.1.5) pings its client every
+// The camoufox wrapper (camoufox-playwright-mcp 0.1.6) pings its client every
 // 3 s and closes the browser and the session when an answer is more than 5 s
 // late (mcp/server.py:332-380; 0 disables the middleware, :105-107). One late
 // answer was enough to lose the browser, so the launcher now passes 0 unless the

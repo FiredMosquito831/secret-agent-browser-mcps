@@ -133,11 +133,11 @@ Options:
   --contents <tier>  What the copy holds: "full" (default) copies the whole plan;
                      "identity" keeps only the engine's identity core - cookies,
                      saved logins and the key that decrypts them, the fingerprint
-                     seed, permissions and installed add-ons - and drops history
-                     bulk, IndexedDB and caches, so sites whose login lives in
-                     IndexedDB (WhatsApp Web, Google Drive, OneDrive, Notion) may
-                     ask you to sign in again. The engine's manifest decides the
-                     exact list; an engine without one copies the full tree.
+                     seed, permissions, installed add-ons, and IndexedDB under
+                     Default/IndexedDB (Chromium) or storage/default/*/idb/**
+                     (Firefox, skipping storage/permanent/). The engine's
+                     manifest decides the exact list; an engine without one
+                     copies the full tree.
                      STEALTH_COPY_CONTENTS (the copy_contents setting) is used when
                      this option is absent.
   --prune            List and remove leftover session copies; takes no --from or

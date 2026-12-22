@@ -8,6 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- Docs, metadata drift sweep, README formatting fix, and safe dependency overrides (plugins **2.31.11**, installer **1.5.12**):
+  - `README.md`, `installer/README.md`, `installer/package.json`, `installer/src/cli.mjs`, `plugins/*/README.md`, `plugins/cloakbrowser/engines/camoufox.json`, `shared/core/lib/settings-precedence.mjs`, `shared/core/lib/ping-timeout.mjs`, `shared/core/broker.mjs`, `shared/core/camoufox_entry.py`, `shared/core/camoufox_bootstrap.py`, `shared/core/lib/password-manager.mjs`, and `shared/core/scripts/profile-copy.mjs`: updated stale `0.1.5` → `0.1.6`, `2.30.0` → `2.31.11` (noting `camoufox==0.5.8`), `68` → `67` canonical Camoufox tools, `17` → `29` document-settable keys, `Phase 1 writers` labels, `ensure-and-path` usage, active overlay note, and `copy_contents` / IndexedDB wording.
+  - `plugins/cloakbrowser/.claude-plugin/plugin.json` & `plugins/camoufox/.claude-plugin/plugin.json`: updated `copy_contents` description to reflect kept `storage/default/` IndexedDB, skipped `storage/permanent/`, and excluded Chromium `Service Worker/CacheStorage` & `ScriptCache`; noted `geoip_proxy_match` is ignored on Camoufox.
+  - `plugins/cloakbrowser/README.md` & `plugins/camoufox/README.md`: split the single-line `Version and updates` / `Updates and versions` paragraphs into one bullet per release so `tests/unit/plugin-kameleo.test.ts` passes cleanly (no line mixes `kameleo` and Camoufox `isBot: false`).
+  - `package.json` & `tools/video/30-second-demo/package.json`: applied safe non-breaking dependency overrides (`vite` `8.3.8`, `dompurify` `3.5.2`, `hono` `4.13.28`, `@hono/node-server` `2.1.13` at root; `cross-spawn` `7.1.2`, `fast-uri` `3.1.9`, `terser` `5.51.4`, `ws` `8.23.4` in video demo).
+
 - Identity copy tuning and honest `geoip_proxy_match` reporting for Cloak launcher diagnostics (plugins **2.31.10**, installer **1.5.11**):
   - `shared/core/lib/profile.mjs`: added `cachestorage` and `scriptcache` to `CACHE_NAMES` so Chromium `Default/Service Worker/CacheStorage` and `Default/Service Worker/ScriptCache` (regenerable caches/bytecode) are excluded from both `identity` and `full` copies while Service Worker `Database` and other identity state stay intact; updated `identityCopy.notes` in `cloak.json` and `playwright.json`.
   - `plugins/cloakbrowser/engines/camoufox.json` (synced to `plugins/camoufox/engines/camoufox.json`): added `extension-settings.json` and `containers.json` to `identityCopy.keep`, and replaced `storage/default/*/.metadata*` with explicit `storage/default/*/.metadata` and `storage/default/*/.metadata-v2` (closing the whole-segment glob gap without changing glob semantics); updated `identityCopy.notes`.
@@ -48,6 +54,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Windows Camoufox headed launch hang with session restore / home page (plugins **2.30.0**, installer **1.3.0**): `camoufox_entry.py` now injects `-no-launcher` into `browser.launchOptions.args` on Windows (`apply_windows_no_launcher`), bypassing Firefox's per-path Windows Launcher Process without changing the registry or `browser.startup.page`. Previously, any executable path whose registry key had the Launcher Process enabled (including `camoufox-overlay` and other builds) double-loaded Juggler's `SimpleChannel.js` (`SyntaxError: redeclaration of let SimpleChannel` / `TypeError: this.transport.sendMessage is not a function`), hanging `launch_persistent_context` forever while leaving the window unusable by MCP.
 - Camoufox login capture and session copy preservation: added `signon.formlessCapture.enabled: true` to `PASSWORD_PREFS` / `PASSWORD_MANAGER_PREFS` (so multi-step/SPA login forms can be captured when `password_manager` is on), and added `sessionstore.jsonlz4` to `identityCopy.keep` in `engines/camoufox.json`.
+- **2.30.1 / 1.3.1** (#90): fast non-deferred `server/discover` reply (`-32602`), batched Windows `sweepStaleRuntimeLeases` CIM query, and combined `ensure-and-path` Camoufox bootstrap command.
+- **2.30.2 / 1.3.2** (#91): kept IndexedDB and QuotaManager metadata in `identityCopy` (`storage/*/*/idb/**` + `.metadata*` for Firefox, `Default/IndexedDB/**` for Chromium).
+- **2.30.3 / 1.3.3** (#92): fixed `scheduleRetireOnClose` draining-child race, honored `_meta.isClose: true` on `isError` responses, refreshed `engineProfileLock` dynamically, added 5 s TTL cache + read-only `countLiveLeases`, and made `patch-omni` lossless on untouched `omni.ja` entries.
+- **2.30.4 / 1.3.4** (#93): bumped `camoufox-playwright-mcp` to `0.1.6`, added lazy session-restore defaults when `browser.startup.page = 3`, and guarded wrapper `TimeoutError`/empty-error/`about:blank` edge cases.
+- **Installer 1.4.0** (#94): isolated `sabm` shims from the Claude Code plugin data directory.
+- **2.31.0 / 1.5.0** (#95): expanded document-settable parity (`DOCUMENT_SETTINGS_KEYS` 17 → 29 keys) and improved `sabm tui` env-only hints.
+- **2.31.1 / 1.5.1** (#96): pinned `camoufox==0.5.8` to prevent `camoucat` `host_rendering` GPU probe hang/slowdown on Windows.
+- **2.31.2 / 1.5.2** (#97): opened new Camoufox pages as same-window tabs by default and added `browser_tabs` `target: "tab" | "window"` (`OVERLAY_FORMAT = 3`).
+- **2.31.3 / 1.5.3** (#98): added read-only Camoufox `stealthHazards` diagnostics, persisted `verifiedAt`, waited up to 1,500 ms for `parent.lock` release, narrowed Firefox IDB globs to `storage/default/`, wired `humanize` (default `true`), and updated `0.1.5` refs to `0.1.6`.
+- **2.31.4 / 1.5.4** (#99): tracked `<profile>/.sabm-omni-cache-stamp` and purged stale `<profile>/startupCache/` once whenever overlay `omni.ja` changes.
 
 ### Added
 

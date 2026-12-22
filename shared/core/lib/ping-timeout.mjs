@@ -2,7 +2,7 @@
 // pings, resolved from two places with one precedence:
 //
 //   1. PLAYWRIGHT_MCP_PING_TIMEOUT_MS — the wrapper's own variable (camoufox-
-//      playwright-mcp 0.1.5, mcp/server.py:105-107 and :444-451). It is an
+//      playwright-mcp 0.1.6, mcp/server.py:105-107 and :444-451). It is an
 //      operator escape hatch: an explicit non-empty value wins, so a shell
 //      environment can always override the plugin.
 //   2. STEALTH_PING_TIMEOUT_MS — the plugin setting (userConfig

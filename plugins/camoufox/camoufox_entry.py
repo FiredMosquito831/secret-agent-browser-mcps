@@ -4,7 +4,7 @@ The wrapper's stdio server starts an anyio signal watchdog unconditionally
 (``camoufox_playwright_mcp.mcp.server._run_with_watchdog``). anyio's
 ``open_signal_receiver`` is not implemented on Windows: asyncio's
 ``add_signal_handler`` raises ``NotImplementedError`` and the server exits before
-answering ``initialize``. The pinned wrapper 0.1.5 has no switch for it.
+answering ``initialize``. The pinned wrapper 0.1.6 has no switch for it.
 
 The broker owns shutdown on every platform: stdin EOF, then ``taskkill /T`` on
 Windows. The watchdog therefore adds nothing there, and this entry point replaces

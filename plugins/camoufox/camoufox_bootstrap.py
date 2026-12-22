@@ -604,8 +604,8 @@ def main(argv: list[str]) -> int:
             return 0
         print(
             'usage: camoufox_bootstrap.py ensure-build <version> | binary-path <version> | '
-            'password-path | overlay-probe <executable> | password-probe <executable> | '
-            'patch-omni <src_omni_ja> <dst_omni_ja>',
+            'ensure-and-path <version> | password-path | overlay-probe <executable> | '
+            'password-probe <executable> | patch-omni <src_omni_ja> <dst_omni_ja>',
             file=sys.stderr,
         )
         return USAGE_EXIT_STATUS

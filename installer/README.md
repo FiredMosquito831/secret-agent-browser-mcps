@@ -248,15 +248,16 @@ Only two documents exist: `<dataRoot>/settings.json` (global) and
 `<dataRoot>/settings.d/<harness>.json` (harness). `--level global` writes the global document's
 `settings` object; all other levels write the harness document. Entry and project values are additive
 top-level scopes (`scopes.entries.<entry>` / `scopes.projects.<abs path>`); the broker reads only
-`settings`. One command edits exactly one document atomically. Only the 17 document-settable keys
-(including `browser_engine` since 2.28.0) and single-line string values are allowed; session-only
-keys and `settings_level` are refused.
+`settings`. One command edits exactly one document atomically. Only the 29 document-settable keys
+(including `browser_engine` since 2.28.0 and 12 promoted parity keys since 2.31.0) and single-line
+string values are allowed; session-only, credential and security-widening path keys plus
+`settings_level` are refused.
 
 `precedence.settings`, `precedenceNote`, `documents` and `settingsLevel` are emitted only for a gated
 read and copied verbatim from the byte-identical vendored `settings-precedence.mjs`. Broker `level`
 and `source` stay in their own vocabulary (`env|session|harness|global|default` and
 `env|setting|document|default`); CLI scope winners are reported separately as `cliLogicalWinner`.
-All 17 document-settable keys always carry `skipped`, including `[]`; credentials are exactly
+All 29 document-settable keys always carry `skipped`, including `[]`; credentials are exactly
 `{level, configured, source}`.
 
 Each managed entry carries `STEALTH_DATA_DIR=<dataRoot>`, `STEALTH_HARNESS=<harness>` and
@@ -293,7 +294,7 @@ inline/dotted TOML collisions, duplicate keys and Windows OpenCode paths are ref
 | Antigravity | `~/.gemini/config/mcp_config.json`                                | `<workspace>/.agents/mcp_config.json` | JSON   | `mcpServers.<name>`   |
 | OpenCode    | `~/.config/opencode/opencode.jsonc` (`XDG_CONFIG_HOME` overrides) | `<project>/opencode.json(c)`          | JSONC  | `mcp.servers.<name>`  |
 
-OpenClaw and Hermes stay visible in `list` but have no writer in Phase 1. OpenCode global writes on
+OpenClaw and Hermes stay visible in `list` but have no automated config writer yet. OpenCode global writes on
 Windows are refused until an upstream path is verified. `--data-root` beats every environment value.
 
 ## Distribution
