@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- Cross-drive Windows `os.path.relpath` crashes and Windows `file://` root URI mangling in `camoufox_entry.py:_patch_wrapper_guards()` with zero overlay rebuild (`OVERLAY_FORMAT` stays `4`; plugins **2.31.12**, installer **1.5.13**):
+  - `shared/core/camoufox_entry.py`: guarded `camoufox_playwright_mcp.backend.log_file._relative_path(path, start)` and `Response._compute_relative_to(self, file_name)` idempotently (`_sabm_guarded`). Same-drive paths keep exact upstream output (including `./` prefix); cross-drive `ValueError` falls back to `Path(path).resolve().as_posix()`.
+  - `shared/core/camoufox_entry.py`: added `_file_uri_to_windows_path()` using `nturl2path.url2pathname` (preserving UNC `netloc` for non-`localhost` hosts) and guarded `camoufox_playwright_mcp.mcp.server._list_roots(ctx)` idempotently on `win32` so `file:///D:/...` resolves to `D:\...` instead of `D:\D:\...` and `file://server/share/dir` resolves to `\\server\share\dir`. Non-Windows and non-`file://` handling remain identical to upstream.
+  - `tests/unit/camoufox-cross-drive.test.ts`: added Python guard regression tests covering same-drive parity, mocked cross-drive `ValueError` fallback (cross-platform CI-safe), simulated `win32` `_list_roots` (drive letters, percent-encoding, `localhost`, UNC, non-`file://`, `None`/error), non-Windows delegation, and idempotent double-patching.
+
 ### Changed
 
 - Docs, metadata drift sweep, README formatting fix, and safe dependency overrides (plugins **2.31.11**, installer **1.5.12**):
