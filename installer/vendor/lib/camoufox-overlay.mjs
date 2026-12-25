@@ -46,7 +46,7 @@ import { defaultProcessInfoBatch, isCamoufoxLauncherCommandLine, isNodeProcessNa
 export const OVERLAY_ROOT_NAME = 'camoufox-overlay';
 export const OVERLAY_MARKER_FILENAME = 'overlay.json';
 export const OVERLAY_MARKER_VERSION = 1;
-export const OVERLAY_FORMAT = 4;
+export const OVERLAY_FORMAT = 5;
 export const OVERLAY_ENGINE = 'camoufox';
 export const OVERLAY_DISTRIBUTION_DIR = 'distribution';
 export const OVERLAY_SOURCE_POLICY_PARTS = Object.freeze(['distribution', 'policies.json']);
@@ -100,9 +100,13 @@ export function isPathInsideOverlayRoot(root, candidate) {
   if (!nonEmptyString(root) || !nonEmptyString(candidate)) {
     return false;
   }
-  const foldedRoot = foldPath(root);
-  const foldedCandidate = foldPath(candidate);
-  return foldedCandidate.startsWith(`${foldedRoot}${path.sep}`) && foldedCandidate !== foldedRoot;
+  const relative = path.relative(foldPath(root), foldPath(candidate));
+  return (
+    relative !== '' &&
+    relative !== '..' &&
+    !relative.startsWith(`..${path.sep}`) &&
+    !path.isAbsolute(relative)
+  );
 }
 
 export function sha256(data) {
@@ -809,8 +813,10 @@ export function leaseOverlay(target) {
 
 // Serialize creation/probing/off/pruning across profiles in one plugin data dir.
 // No new path on the never-enabled off path. A live owner is bounded to one probe
-// deadline; stale owner locks are reclaimed only with our marker.
-export async function lockOverlayRoot(pluginDataDir, timeoutMs = 65000) {
+// deadline; stale owner locks (dead or recycled non-launcher PIDs) are reclaimed
+// only with our marker.
+export async function lockOverlayRoot(pluginDataDir, timeoutMs = 65000, options = {}) {
+  const { pidAlive = livePid, processKind = defaultProcessKind, pollMs = 100 } = options;
   const root = overlayRoot(pluginDataDir);
   if (existsSync(root) && !isRealDirectory(root))
     throw new OverlayError('foreign', 'the overlay root is not a real directory');
@@ -828,7 +834,7 @@ export async function lockOverlayRoot(pluginDataDir, timeoutMs = 65000) {
       }
       return () => {
         try {
-          rmSync(file);
+          rmSync(file, { force: true });
         } catch {
           /* leave stale ownership for the next start */
         }
@@ -836,12 +842,33 @@ export async function lockOverlayRoot(pluginDataDir, timeoutMs = 65000) {
     } catch (error) {
       if (error?.code !== 'EEXIST') throw error;
       const owner = readJsonFile(file);
-      if (owner?.engine === OVERLAY_ENGINE && Number.isInteger(owner.pid) && !livePid(owner.pid)) {
-        rmSync(file);
+      let stale = false;
+      if (owner?.engine === OVERLAY_ENGINE && Number.isInteger(owner.pid) && owner.pid > 0) {
+        if (!pidAlive(owner.pid)) {
+          stale = true;
+        } else if (owner.pid !== process.pid) {
+          const lookup = makeProcessKindLookup([owner.pid], processKind);
+          let kind = null;
+          try {
+            kind = lookup(owner.pid);
+          } catch {
+            kind = null;
+          }
+          if (kind === 'other') {
+            stale = true;
+          }
+        }
+      }
+      if (stale) {
+        try {
+          rmSync(file, { force: true });
+        } catch (rmError) {
+          if (rmError?.code !== 'ENOENT') throw rmError;
+        }
         continue;
       }
       if (Date.now() >= deadline) throw new OverlayError('busy', 'another start is preparing the overlay');
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await new Promise((resolve) => setTimeout(resolve, pollMs));
     }
   }
 }

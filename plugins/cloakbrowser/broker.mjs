@@ -1779,9 +1779,51 @@ let copyInFlight = null;
 const copyWaitQueue = [];
 
 function drainCopyWaitQueue() {
-  while (copyWaitQueue.length > 0 && copyInFlight === null && !state.shuttingDown) {
+  while (copyWaitQueue.length > 0 && copyInFlight === null && !holdResolutionPending && !state.shuttingDown) {
     const nextLine = copyWaitQueue.shift();
     processClientLine(nextLine);
+  }
+}
+
+function answerQueuedLineOnCopyFailure(nextLine) {
+  let queued = null;
+  try {
+    queued = JSON.parse(nextLine);
+  } catch {
+    processClientLine(nextLine);
+    return;
+  }
+  if (queued === null || typeof queued !== 'object' || Array.isArray(queued)) {
+    processClientLine(nextLine);
+    return;
+  }
+  const isRequest = typeof queued.method === 'string' && queued.id !== undefined && queued.id !== null;
+  if (isRequest && queued.method === 'tools/call') {
+    const toolName = queued.params?.name;
+    if (META_TOOL_NAMES.has(toolName)) {
+      processClientLine(nextLine);
+      return;
+    }
+    sendToolError(queued.id, holdState.active ? holdToolError(toolName) : pendingCopyToolError(toolName));
+    return;
+  }
+  if (isRequest && queued.method === 'tools/list') {
+    sendHeldToolList(queued.id, queued.params?.cursor);
+    return;
+  }
+  processClientLine(nextLine);
+}
+
+function drainCopyWaitQueueAfterFailure() {
+  if (copyWaitQueue.length === 0 || copyInFlight !== null || state.shuttingDown) {
+    return;
+  }
+  const snapshot = copyWaitQueue.splice(0);
+  for (const nextLine of snapshot) {
+    if (state.shuttingDown) {
+      return;
+    }
+    answerQueuedLineOnCopyFailure(nextLine);
   }
 }
 
@@ -1897,19 +1939,20 @@ function takeColdCopyNowAsync() {
           'cold start: this configuration has no cached tool list and the session copy could not be taken, so the ' +
             'broker meta-tools answer tools/list until the copy succeeds',
         );
+        drainCopyWaitQueueAfterFailure();
+        return;
+      }
+      pendingCopy = null;
+      copySession = copy;
+      adoptTakenCopy();
+      log(
+        'cold start: no cached tool list exists for this configuration, so the session copy is taken now and the ' +
+          'backend starts before the client asks for its tool list',
+      );
+      if (outputDirUnresolved() && state.engineError === null) {
+        log('backend start deferred until initialize: the artifact directory depends on the client roots');
       } else {
-        pendingCopy = null;
-        copySession = copy;
-        adoptTakenCopy();
-        log(
-          'cold start: no cached tool list exists for this configuration, so the session copy is taken now and the ' +
-            'backend starts before the client asks for its tool list',
-        );
-        if (outputDirUnresolved() && state.engineError === null) {
-          log('backend start deferred until initialize: the artifact directory depends on the client roots');
-        } else {
-          startBackend();
-        }
+        startBackend();
       }
       drainCopyWaitQueue();
     })
@@ -1917,7 +1960,7 @@ function takeColdCopyNowAsync() {
       copyInFlight = null;
       log(`cold start: async session copy failed unexpectedly: ${error?.message ?? String(error)}`);
       recordCopyRefusal(before);
-      drainCopyWaitQueue();
+      drainCopyWaitQueueAfterFailure();
     });
   return true;
 }
@@ -2178,7 +2221,7 @@ function ensureBrowserSessionCopy(rawLine, message = null) {
         } else if (message?.method === 'tools/list') {
           sendHeldToolList(message.id, message.params?.cursor);
         }
-        drainCopyWaitQueue();
+        drainCopyWaitQueueAfterFailure();
         return;
       }
       pendingCopy = null;
@@ -2187,7 +2230,6 @@ function ensureBrowserSessionCopy(rawLine, message = null) {
       if (state.child === null) {
         const launch = startBackendWithClientHandshake(rawLine);
         if (launch.queued === true) {
-          drainCopyWaitQueue();
           return;
         }
         if (!launch.ok) {
@@ -2215,7 +2257,7 @@ function ensureBrowserSessionCopy(rawLine, message = null) {
       } else if (message?.method === 'tools/list') {
         sendHeldToolList(message.id, message.params?.cursor);
       }
-      drainCopyWaitQueue();
+      drainCopyWaitQueueAfterFailure();
     });
   return { ok: true, queued: true };
 }
@@ -2238,6 +2280,7 @@ function startBackendWithClientHandshake(rawLine) {
         holdResolutionPending = false;
         startBackendIfNeeded();
         notifyToolsListChanged();
+        drainCopyWaitQueue();
       };
       resolveOutputDir().then(resume, resume);
     }
@@ -4422,6 +4465,7 @@ function attemptHoldRecovery(rawLine) {
         holdResolutionPending = false;
         startBackendIfNeeded();
         notifyToolsListChanged();
+        drainCopyWaitQueue();
       };
       resolveOutputDir().then(resume, resume);
     }
@@ -7014,22 +7058,7 @@ function sweepOrphanedBackendProcesses(reason, launcherPid) {
   );
 }
 
-function beginShutdown() {
-  if (state.shuttingDown) {
-    return;
-  }
-  state.shuttingDown = true;
-  stopBrowserWatch();
-  cancelRetireOnClose();
-  // No first-start window may outlive the client: every pending timer is cleared
-  // so the process exits promptly (2.23.0).
-  clearAllStartupTimers();
-  log('stdin closed; stopping backend');
-  if (copyInFlight !== null) {
-    log('shutdown: waiting for in-flight session copy to finish before cleanup');
-    copyInFlight.finally(() => sweepThenCompleteShutdown());
-    return;
-  }
+function stopBackendThenShutdown() {
   const child = state.child;
   if (child === null || child.exitCode !== null || child.signalCode !== null) {
     // Q17: the launcher already exited, but its descendants (shim, Python
@@ -7050,6 +7079,25 @@ function beginShutdown() {
     }
     setTimeout(() => sweepThenCompleteShutdown(), 100);
   }, SHUTDOWN_GRACE_MS);
+}
+
+function beginShutdown() {
+  if (state.shuttingDown) {
+    return;
+  }
+  state.shuttingDown = true;
+  stopBrowserWatch();
+  cancelRetireOnClose();
+  // No first-start window may outlive the client: every pending timer is cleared
+  // so the process exits promptly (2.23.0).
+  clearAllStartupTimers();
+  log('stdin closed; stopping backend');
+  if (copyInFlight !== null) {
+    log('shutdown: waiting for in-flight session copy to finish before cleanup');
+    copyInFlight.finally(() => stopBackendThenShutdown());
+    return;
+  }
+  stopBackendThenShutdown();
 }
 
 // An initialize request states the client's capabilities. Only the roots fact is
@@ -7831,6 +7879,9 @@ function processClientLine(line) {
   // client waiting for an initialize that cannot come.
   if (outputDirUnresolved() && state.hold.active === false && state.profile.pendingCopy === null) {
     deferredStart.lines.push(line);
+    if (holdResolutionPending) {
+      return;
+    }
     if (message.method === 'initialize') {
       noteInitializeRequest(message);
       beginDeferredStart();

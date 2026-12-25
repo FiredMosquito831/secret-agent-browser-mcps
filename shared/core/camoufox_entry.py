@@ -44,6 +44,7 @@ import shutil
 import sys
 import threading
 import time
+import weakref
 
 IDENTITY_MODE_ENV = 'STEALTH_IDENTITY_MODE'
 IDENTITY_MODES = ('profile', 'random')
@@ -128,7 +129,7 @@ BROWSER_TABS_TARGET_DESCRIPTION = (
     "Where to open a new page for action='new': 'tab' (default, same window) "
     "or 'window' (new browser window)."
 )
-_NEW_PAGE_LOCKS: dict[int, object] = {}
+_NEW_PAGE_LOCKS: weakref.WeakKeyDictionary[object, object] = weakref.WeakKeyDictionary()
 # The one user key that would silently win over the launcher's overlay
 # executable: the wrapper turns `camoufoxOptions.executable_path` into an explicit
 # `launch_options` kwarg, which outranks `CAMOUFOX_EXECUTABLE_PATH`.
@@ -441,6 +442,7 @@ class _LaunchConfigContext:
         self.target = None
         self.writes = 0
         self.written_path = None
+        self.pending_logs: list[tuple[object, str]] = []
 
     def load(self):
         """Return (config_dict, None) or (None, reason). Reads disk at most once."""
@@ -469,6 +471,9 @@ class _LaunchConfigContext:
         self.dirty = True
         return target
 
+    def defer_log(self, log, message: str) -> None:
+        self.pending_logs.append((log, message))
+
     def flush(self, log=_log) -> dict:
         """Write the merged config atomically at most once per dirty pass."""
         if not self.dirty or self.config is None or self.target is None:
@@ -476,12 +481,17 @@ class _LaunchConfigContext:
         try:
             _write_config_file(self.target, self.config)
         except OSError as exc:
+            self.pending_logs.clear()
             log(f'cannot write the launch config {self.target}: {exc}')
             return {'written': False, 'configFile': None, 'writes': self.writes, 'error': str(exc)}
         self.env['CAMOUFOX_MCP_CONFIG'] = self.target
         self.dirty = False
         self.writes += 1
         self.written_path = self.target
+        pending = list(self.pending_logs)
+        self.pending_logs.clear()
+        for entry_log, entry_message in pending:
+            entry_log(entry_message)
         return {'written': True, 'configFile': self.target, 'writes': self.writes}
 
 
@@ -741,16 +751,20 @@ def apply_password_manager(env=None, log=_password_log, _ctx: _LaunchConfigConte
                 'values instead (your file is unchanged)'
             )
     target = ctx.mark_dirty(scope)
+    summary = (
+        f'merged the saved-login prefs into {target}'
+        if merge_prefs
+        else f'wrote the session config {target} for the overlay build'
+    )
     if own_ctx:
         flushed = ctx.flush(
             log=lambda msg: log(f'{msg}; starting without the session config'),
         )
         if not flushed['written']:
             return {'applied': False, 'reason': 'config'}
-    if merge_prefs:
-        log(f'merged the saved-login prefs into {target}')
+        log(summary)
     else:
-        log(f'wrote the session config {target} for the overlay build')
+        ctx.defer_log(log, summary)
     return {
         'applied': True,
         'configFile': target,
@@ -1266,13 +1280,16 @@ def apply_session_restore_defaults(env=None, log=_log, _ctx: _LaunchConfigContex
     if not added:
         return {'applied': False, 'reason': 'already-set'}
     target = ctx.mark_dirty(profile_dir)
+    summary = f'applied session-restore defaults ({", ".join(added)}) for browser.startup.page=3'
     if own_ctx:
         flushed = ctx.flush(
             log=lambda msg: log(f'{msg}; skipping session-restore defaults'),
         )
         if not flushed['written']:
             return {'applied': False, 'reason': 'config'}
-    log(f'applied session-restore defaults ({", ".join(added)}) for browser.startup.page=3')
+        log(summary)
+    else:
+        ctx.defer_log(log, summary)
     return {'applied': True, 'configFile': target, 'added': added}
 
 
@@ -1491,7 +1508,7 @@ def _emit_stealth_hazards_safely(env=None, log=_stealth_log) -> None:
         profile_dir = _active_profile_dir(source)
         if profile_dir is None:
             return
-        hazards = inspect_profile_stealth_hazards(profile_dir, source.get('CAMOUFOX_EXECUTABLE_PATH'))
+        hazards = inspect_profile_stealth_hazards(profile_dir, source.get('CAMOUFOX_EXECUTABLE_PATH'), env=source)
         for ext in hazards['extensions']:
             ver = f" v{ext['version']}" if ext.get('version') else ''
             log(f"active extension {ext['name']}{ver} ({ext['id']}) declares {', '.join(ext['reasons'])}")
@@ -1592,11 +1609,20 @@ def _active_profile_dir(env=None) -> str | None:
 def _create_new_window_sentinel(sentinel_path: str) -> None:
     tmp_path = f'{sentinel_path}.tmp-{os.getpid()}-{time.monotonic_ns()}'
     fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    replaced = False
     try:
-        os.write(fd, b'1\n')
+        try:
+            os.write(fd, b'1\n')
+        finally:
+            os.close(fd)
+        os.replace(tmp_path, sentinel_path)
+        replaced = True
     finally:
-        os.close(fd)
-    os.replace(tmp_path, sentinel_path)
+        if not replaced:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
 
 
 def _remove_file_if_exists(path: str) -> None:
@@ -1610,12 +1636,10 @@ def _get_new_page_lock():
     import asyncio
 
     loop = asyncio.get_running_loop()
-    key = id(loop)
-    lock = _NEW_PAGE_LOCKS.get(key)
-    if lock is None or getattr(lock, '_sabm_loop', None) is not loop:
+    lock = _NEW_PAGE_LOCKS.get(loop)
+    if lock is None:
         lock = asyncio.Lock()
-        lock._sabm_loop = loop  # type: ignore[attr-defined]
-        _NEW_PAGE_LOCKS[key] = lock
+        _NEW_PAGE_LOCKS[loop] = lock
     return lock
 
 
@@ -1779,6 +1803,24 @@ def _patch_tabs_tool() -> None:
     else:
         async def guarded_handle_tabs(context, params, response):
             action = params.get('action')
+            if action == 'list':
+                tabs_attr = getattr(context, 'tabs', None)
+                if tabs_attr is None:
+                    tabs_attr = getattr(context, '_tabs', None)
+                if callable(tabs_attr):
+                    try:
+                        current_tabs = tabs_attr()
+                    except Exception:  # noqa: BLE001 - fall back to locked call safely
+                        current_tabs = None
+                else:
+                    current_tabs = tabs_attr
+                if current_tabs is None or (
+                    isinstance(current_tabs, (list, tuple, set)) and len(current_tabs) == 0
+                ):
+                    lock = _get_new_page_lock()
+                    async with lock:
+                        return await orig_handle_tabs(context, params, response)
+                return await orig_handle_tabs(context, params, response)
             if action != 'new':
                 return await orig_handle_tabs(context, params, response)
             target = params.get('target', 'tab')

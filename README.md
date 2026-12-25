@@ -122,7 +122,7 @@ The documentation in [`docs/`](docs/) documents the upstream bridge this collect
 
 See [Version Compatibility](docs/version-compatibility.md) for the maintained compatibility table.
 
-Both plugins are at version **2.31.12** (installer CLI **1.5.13**) and move in lockstep. Current pins: bridge `cloakbrowser-mcp@1.15.1` on Patchright `1.64.1` with engine wrapper `cloakbrowser@0.6.3`; Camoufox wrapper `camoufox-playwright-mcp==0.1.6` with `camoufox==0.5.8`, `fastmcp==3.4.7` and `mcp==1.29.0`; managed `uv` `0.13.5`, CPython `3.13.17`, browser build `v156.0.1-beta.39`; native PyPI wrapper `mcp-camoufox==0.4.5`. `sabm` supports 29 document-settable keys across source-preserving TOML, JSON and JSONC writers.
+Both plugins are at version **2.31.13** (installer CLI **1.5.14**) and move in lockstep. Current pins: bridge `cloakbrowser-mcp@1.15.1` on Patchright `1.64.1` with engine wrapper `cloakbrowser@0.6.3`; Camoufox wrapper `camoufox-playwright-mcp==0.1.6` with `camoufox==0.5.8`, `fastmcp==3.4.7` and `mcp==1.29.0`; managed `uv` `0.13.5`, CPython `3.13.17`, browser build `v156.0.1-beta.39`; native PyPI wrapper `mcp-camoufox==0.4.5`. `sabm` supports 29 document-settable keys across source-preserving TOML, JSON and JSONC writers.
 
 ## Credits and licence
 
