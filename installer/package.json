@@ -1,6 +1,6 @@
 {
   "name": "secret-agent-browser-mcps",
-  "version": "1.5.12",
+  "version": "1.5.13",
   "description": "Installer, CLI and TUI for secret-agent-browser MCP harness entries (source-preserving TOML/JSON/JSONC writers, shim and auto-updater).",
   "repository": {
     "type": "git",

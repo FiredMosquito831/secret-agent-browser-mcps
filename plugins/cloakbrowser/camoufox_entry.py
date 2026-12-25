@@ -1836,6 +1836,18 @@ def _patch_tabs_tool() -> None:
         implemented[:] = [_upgrade_tabs_tool(t) for t in implemented]
 
 
+def _file_uri_to_windows_path(uri: str) -> str:
+    """Convert a ``file://`` URI to a Windows path, preserving drive letters and UNC netloc."""
+    import nturl2path
+    from urllib.parse import urlparse
+
+    parsed = urlparse(uri)
+    netloc = parsed.netloc
+    if netloc and netloc.lower() != 'localhost':
+        return nturl2path.url2pathname(f'//{netloc}{parsed.path}')
+    return nturl2path.url2pathname(parsed.path)
+
+
 def _patch_wrapper_guards() -> None:
     """Apply minimal, targeted guards for known bugs in camoufox-playwright-mcp 0.1.5/0.1.6."""
     try:
@@ -1882,6 +1894,66 @@ def _patch_wrapper_guards() -> None:
         _patch_tabs_tool()
     except Exception as exc:  # noqa: BLE001 - never stop the server over optional tabs patch
         _log(f'cannot patch browser_tabs target parameter: {exc}')
+
+    # 5. Prevent ValueError on cross-drive paths (e.g. C: vs D:) in log_file._relative_path.
+    try:
+        import camoufox_playwright_mcp.backend.log_file as log_file_mod
+    except Exception:  # noqa: BLE001 - optional wrapper guard
+        log_file_mod = None
+    orig_relative_path = getattr(log_file_mod, '_relative_path', None) if log_file_mod is not None else None
+    if callable(orig_relative_path) and not getattr(orig_relative_path, '_sabm_guarded', False):
+        def _guarded_relative_path(path, start):
+            try:
+                return orig_relative_path(path, start)
+            except ValueError:
+                from pathlib import Path
+
+                return Path(path).resolve().as_posix()
+        _guarded_relative_path._sabm_guarded = True
+        log_file_mod._relative_path = _guarded_relative_path
+
+    # 6. Prevent ValueError on cross-drive paths (e.g. C: vs D:) in Response._compute_relative_to.
+    try:
+        import camoufox_playwright_mcp.backend.response as response_mod
+    except Exception:  # noqa: BLE001 - optional wrapper guard
+        response_mod = None
+    response_cls = getattr(response_mod, 'Response', None) if response_mod is not None else None
+    orig_compute_rel = getattr(response_cls, '_compute_relative_to', None) if response_cls is not None else None
+    if callable(orig_compute_rel) and not getattr(orig_compute_rel, '_sabm_guarded', False):
+        def _guarded_compute_relative_to(self, file_name):
+            try:
+                return orig_compute_rel(self, file_name)
+            except ValueError:
+                from pathlib import Path
+
+                return Path(file_name).resolve().as_posix()
+        _guarded_compute_relative_to._sabm_guarded = True
+        response_cls._compute_relative_to = _guarded_compute_relative_to
+
+    # 7. Fix Windows file:// root URI parsing (avoid /D:/... -> D:\D:\... and preserve UNC netloc).
+    try:
+        import camoufox_playwright_mcp.mcp.server as server_mod
+    except Exception:  # noqa: BLE001 - optional wrapper guard
+        server_mod = None
+    orig_list_roots = getattr(server_mod, '_list_roots', None) if server_mod is not None else None
+    if callable(orig_list_roots) and not getattr(orig_list_roots, '_sabm_guarded', False):
+        async def _guarded_list_roots(ctx):
+            if sys.platform != 'win32':
+                return await orig_list_roots(ctx)
+            if ctx is None:
+                return None
+            try:
+                roots = await ctx.list_roots()
+            except Exception:
+                return None
+            result = []
+            for root in roots:
+                uri = str(root.uri)
+                if uri.startswith('file://'):
+                    result.append(_file_uri_to_windows_path(uri))
+            return result
+        _guarded_list_roots._sabm_guarded = True
+        server_mod._list_roots = _guarded_list_roots
 
 
 def main() -> None:
