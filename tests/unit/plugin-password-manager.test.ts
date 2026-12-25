@@ -475,7 +475,7 @@ describe('password_manager in the shipped manifests', () => {
         version: string;
         userConfig: Record<string, { type?: string; default?: unknown; description?: string }>;
       };
-      expect(plugin.version).toBe('2.31.12');
+      expect(plugin.version).toBe('2.31.13');
       const setting = plugin.userConfig.password_manager;
       expect(setting, `${name} declares password_manager`).toBeDefined();
       expect(setting.type).toBe('boolean');
@@ -558,7 +558,7 @@ describe('password_manager in the shipped manifests', () => {
       expect(readme).toContain('search.json.mozlz4');
     }
     expect(readFileSync(path.join(universalDir, 'README.md'), 'utf8')).toContain('native-unavailable');
-    expect(readFileSync(path.join(camoufoxDir, 'README.md'), 'utf8')).toContain('**2.31.12**');
+    expect(readFileSync(path.join(camoufoxDir, 'README.md'), 'utf8')).toContain('**2.31.13**');
   });
 });
 
@@ -3654,11 +3654,18 @@ describe('2.30.0 hardening regressions', () => {
         'assert "Services.dirsvc.get(\'ProfD\', Ci.nsIFile)" in tr',
         'assert "getZOrderDOMWindowEnumerator" in tr',
         'assert "getEnumerator(\'navigator:browser\')" in tr',
+        'assert "win.browsingContext?.usePrivateBrowsing" in tr',
+        'assert "win.gBrowser?.selectedBrowser?.browsingContext?.usePrivateBrowsing" in tr',
         'assert "win.PrivateBrowsingUtils?.isWindowPrivate?.(win)" in tr',
         'assert "existingWindow.closed || tab.closing || !tab.linkedBrowser" in tr',
         'assert "tab.addEventListener?.(\'TabClose\', onTabClose, { once: true })" in tr',
         'assert "existingWindow.addEventListener?.(\'unload\', onWinUnload, { once: true })" in tr',
-        'assert "helper.awaitEvent(this, TargetRegistry.Events.TargetCreated).then(" in tr',
+        'assert "this.addEventListener(TargetRegistry.Events.TargetCreated, onTargetCreated)" in tr',
+        'assert "this.removeEventListener(TargetRegistry.Events.TargetCreated, onTargetCreated)" in tr',
+        'assert "helper.awaitEvent(" not in tr',
+        'assert "timerId = setTimeout(() => finish(true), 10000);" in tr',
+        'assert "clearTimeout(timerId)" in tr',
+        'assert "existingWindow.gBrowser.removeTab(tab)" in tr',
         'assert "existingWindow.gBrowser.addTab(\'about:blank\'" in tr',
         'assert "Services.ww.openWindow(null, AppConstants.BROWSER_CHROME_URL" in tr',
         'assert o == "unchanged-raw-stream-payload-" * 20',
@@ -3682,7 +3689,7 @@ describe('2.30.0 hardening regressions', () => {
     expect(second.status).toBe(0);
     expect(JSON.parse(second.stdout.trim())).toEqual({ patched: false, changed: 0 });
     expect(existsSync(secondOmni)).toBe(false);
-    expect(overlays.OVERLAY_FORMAT).toBe(4);
+    expect(overlays.OVERLAY_FORMAT).toBe(5);
   });
 
   it('camoufox-overlay classifies empty-CommandLine recycled PIDs safely (2.31.8)', () => {
