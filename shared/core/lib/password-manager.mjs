@@ -41,7 +41,17 @@
 
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readlinkSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import path from 'node:path';
 import {
   cleanStaleTemps,
@@ -59,6 +69,7 @@ import {
   OVERLAY_FORMAT,
   OVERLAY_MARKER_FILENAME,
   OVERLAY_MARKER_VERSION,
+  planOverlay,
   pruneOverlays,
   readJsonFile,
   readOverlayMarker,
@@ -641,6 +652,125 @@ function recordMatchesKey(record, key) {
   );
 }
 
+function safeOverlayEntryName(name) {
+  return (
+    typeof name === 'string' &&
+    name !== '' &&
+    name !== '.' &&
+    name !== '..' &&
+    !name.includes('/') &&
+    !name.includes('\\')
+  );
+}
+
+// Belt-and-suspenders check when swapping/creating hits `busy` on an existing
+// held overlay directory: reuse it only when our marker, policy hashes,
+// verifiedAt timestamp, and on-disk tree all match and no definitive probe
+// failure is cached for this key.
+function checkReusableHeldOverlay({ target, sourceDir, sourcePolicyHash, managedPolicyHash, earlier, key }) {
+  if (
+    earlier !== null &&
+    earlier.status === 'blocked-by-overlay' &&
+    earlier.failure === 'probe' &&
+    recordMatchesKey(earlier, key)
+  ) {
+    return { ok: false, reason: 'cached probe failure' };
+  }
+  const freshState = readOverlayMarker(target);
+  if (freshState.state !== 'ours' || !isPlainObject(freshState.marker)) {
+    return { ok: false, reason: freshState.reason ?? 'not our overlay' };
+  }
+  const marker = freshState.marker;
+  if (
+    marker.version !== OVERLAY_MARKER_VERSION ||
+    marker.engine !== OVERLAY_ENGINE ||
+    !sameOverlayPath(marker.sourceBuild, sourceDir) ||
+    !sameOverlayPath(marker.sourceExe, path.join(sourceDir, 'camoufox.exe')) ||
+    marker.sourcePolicySha256 !== sourcePolicyHash ||
+    marker.managedPolicySha256 !== managedPolicyHash ||
+    !['hardlink', 'copy'].includes(marker.mode) ||
+    !nonEmptyString(marker.verifiedAt) ||
+    !Number.isFinite(Date.parse(marker.verifiedAt))
+  ) {
+    return { ok: false, reason: 'held overlay marker does not match build, policy, mode, or verification' };
+  }
+  if (sha256File(path.join(sourceDir, ...PASSWORD_MANAGER_SOURCE_POLICY_PARTS)) !== sourcePolicyHash) {
+    return { ok: false, reason: 'source build policy changed' };
+  }
+  if (
+    !isRealDirectory(target) ||
+    !isRealDirectory(path.join(target, 'distribution')) ||
+    !existsSync(overlayExecutablePath(target)) ||
+    sha256File(overlayPolicyPath(target)) !== managedPolicyHash
+  ) {
+    return { ok: false, reason: 'held overlay tree or final policy does not match' };
+  }
+  let plan;
+  try {
+    plan = planOverlay(sourceDir);
+  } catch {
+    return { ok: false, reason: 'source build manifest cannot be read' };
+  }
+  const files = Array.isArray(marker.files) ? marker.files : [];
+  const junctions = Array.isArray(marker.junctions) ? marker.junctions : [];
+  const names = (entries) =>
+    entries
+      .map((entry) => entry?.name)
+      .sort()
+      .join('\n');
+  if (
+    files.length === 0 ||
+    names(files) !== names(plan.files) ||
+    !Array.isArray(marker.junctions) ||
+    names(junctions) !== names(plan.directories)
+  ) {
+    return { ok: false, reason: 'held overlay manifest does not match source build' };
+  }
+  for (const file of files) {
+    if (!isPlainObject(file) || !safeOverlayEntryName(file.name)) {
+      return { ok: false, reason: 'held overlay lists an unusable file name' };
+    }
+    let stats;
+    try {
+      stats = statSync(path.join(target, file.name));
+    } catch {
+      return { ok: false, reason: `held overlay file ${file.name} is missing` };
+    }
+    if (!stats.isFile() || stats.size !== file.size) {
+      return { ok: false, reason: `held overlay file ${file.name} is corrupt or changed size` };
+    }
+  }
+  for (const junctionEntry of junctions) {
+    if (!isPlainObject(junctionEntry) || !safeOverlayEntryName(junctionEntry.name)) {
+      return { ok: false, reason: 'held overlay lists an unusable directory name' };
+    }
+    const linkPath = path.join(target, junctionEntry.name);
+    let stats;
+    try {
+      stats = lstatSync(linkPath);
+    } catch {
+      return { ok: false, reason: `held overlay directory ${junctionEntry.name} is missing` };
+    }
+    if (!stats.isSymbolicLink()) {
+      return { ok: false, reason: `held overlay entry ${junctionEntry.name} is not a junction` };
+    }
+    let actual;
+    try {
+      actual = readlinkSync(linkPath);
+    } catch {
+      return { ok: false, reason: `held overlay directory ${junctionEntry.name} cannot be read` };
+    }
+    if (
+      !sameOverlayPath(junctionEntry.target, path.join(sourceDir, junctionEntry.name)) ||
+      !sameOverlayPath(actual, junctionEntry.target) ||
+      !existsSync(linkPath)
+    ) {
+      return { ok: false, reason: `held overlay directory ${junctionEntry.name} target mismatch` };
+    }
+  }
+  return { ok: true, marker };
+}
+
 // Every blocked path runs the stock build and reports one honest sentence. The
 // record carries the overlay path (so a later start can remove it) and a failure
 // kind the next start uses to decide whether to retry.
@@ -1015,6 +1145,74 @@ async function applyCamoufoxOverlayLocked(options) {
           rmSync(tempDir, { recursive: true, force: true, maxRetries: 2 });
         } catch {
           // A leftover temp tree is pruned by age on a later start.
+        }
+      }
+      if (error?.code === 'busy') {
+        const held = checkReusableHeldOverlay({
+          target,
+          sourceDir,
+          sourcePolicyHash,
+          managedPolicyHash,
+          earlier,
+          key,
+        });
+        if (held.ok) {
+          const heldMarker = held.marker;
+          const migration = searchActive
+            ? migrate({ profileDir, log })
+            : { status: 'no-profile', backup: null, note: null };
+          const searchSource = searchActive ? 'overlay' : 'stock';
+          const searchDefault = searchActive ? SEARCH_ENGINE_DEFAULT : null;
+          const policyFile = overlayPolicyPath(target);
+          const reuseNote =
+            'Camoufox overlay: the existing overlay is in use and matches this build and policy; ' +
+            'reusing it for this start.';
+          const writtenRecord = {
+            version: PASSWORD_MANAGER_RECORD_VERSION,
+            engine: PASSWORD_MANAGER_ENGINE_ID,
+            status: 'applied',
+            build,
+            sourcePolicyHash,
+            managedPolicyHash,
+            probePolicyHash,
+            overlayFormat: heldMarker.pluginOverlayFormat,
+            overlayMarkerVersion: heldMarker.version,
+            overlay: target,
+            policyFile,
+            mode: heldMarker.mode,
+            verified: true,
+            verifiedAt: heldMarker.verifiedAt,
+            checkedAt: timestamp(),
+            passwordOn,
+            searchSource,
+            searchDefault,
+            searchMigration: migration.status,
+            searchBackupFile: migration.backup ?? null,
+            searchNote: migration.note ?? null,
+            note: reuseNote,
+          };
+          writePasswordPolicyRecord(pluginDataDir, writtenRecord);
+          if (options.lease === true) leaseOverlay(target);
+          if (passwordOn) {
+            env[PASSWORD_MANAGER_STATE_VAR] = PASSWORD_MANAGER_STATE_OVERLAY;
+          } else {
+            delete env[PASSWORD_MANAGER_STATE_VAR];
+          }
+          env[CAMOUFOX_OVERLAY_STATE_VAR] = CAMOUFOX_OVERLAY_STATE_APPLIED;
+          log(reuseNote);
+          return {
+            status: 'applied',
+            note: reuseNote,
+            policyFile,
+            overlay: target,
+            overlayMode: heldMarker.mode,
+            executable: overlayExecutablePath(target),
+            searchSource,
+            searchDefault,
+            searchMigration: migration.status,
+            searchBackupFile: migration.backup ?? null,
+            record: writtenRecord,
+          };
         }
       }
       const leftover = markerState.state === 'ours' ? target : null;

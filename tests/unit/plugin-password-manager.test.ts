@@ -157,7 +157,7 @@ interface OverlayModule {
   OVERLAY_MARKER_VERSION: number;
   OVERLAY_ROOT_NAME: string;
   overlayRoot(pluginDataDir: string): string;
-  overlayTarget(pluginDataDir: string, buildDir: string): string;
+  overlayTarget(pluginDataDir: string, buildDir: string, format?: number): string;
   overlayPolicyPath(overlayDir: string): string;
   overlayExecutablePath(overlayDir: string): string;
   isPathInsideOverlayRoot(root: string, candidate: string): boolean;
@@ -475,7 +475,7 @@ describe('password_manager in the shipped manifests', () => {
         version: string;
         userConfig: Record<string, { type?: string; default?: unknown; description?: string }>;
       };
-      expect(plugin.version).toBe('2.31.13');
+      expect(plugin.version).toBe('2.31.14');
       const setting = plugin.userConfig.password_manager;
       expect(setting, `${name} declares password_manager`).toBeDefined();
       expect(setting.type).toBe('boolean');
@@ -558,7 +558,7 @@ describe('password_manager in the shipped manifests', () => {
       expect(readme).toContain('search.json.mozlz4');
     }
     expect(readFileSync(path.join(universalDir, 'README.md'), 'utf8')).toContain('native-unavailable');
-    expect(readFileSync(path.join(camoufoxDir, 'README.md'), 'utf8')).toContain('**2.31.13**');
+    expect(readFileSync(path.join(camoufoxDir, 'README.md'), 'utf8')).toContain('**2.31.14**');
   });
 });
 
@@ -4117,4 +4117,202 @@ describe('2.30.0 hardening regressions', () => {
       'Running on a disposable copy of the base profile; new logins and cookies made in this session will be discarded on close.',
     );
   }, 30_000);
+});
+
+describe('versioned overlay dirs and held-overlay reuse (2.31.14)', () => {
+  it('overlayTarget appends -f<format>, supports explicit formats, and rejects invalid formats', () => {
+    const fixture = buildFixture();
+    const baseName = path.basename(path.resolve(fixture.buildDir));
+    const root = overlays.overlayRoot(fixture.pluginData);
+    expect(overlays.overlayTarget(fixture.pluginData, fixture.buildDir)).toBe(
+      path.join(root, `${baseName}-f5`),
+    );
+    expect(overlays.overlayTarget(fixture.pluginData, fixture.buildDir, 4)).toBe(
+      path.join(root, `${baseName}-f4`),
+    );
+    expect(overlays.isPathInsideOverlayRoot(root, fixture.target)).toBe(true);
+    for (const badFormat of [0, -1, 1.5, Number.NaN, '../x', null]) {
+      expect(() => overlays.overlayTarget(fixture.pluginData, fixture.buildDir, badFormat as number)).toThrow(
+        /invalid overlay format/,
+      );
+    }
+  });
+
+  it('builds -f5 beside a live leased legacy format=4 overlay, leaves it untouched, and prunes it after exit', async () => {
+    const fixture = buildFixture();
+    const root = overlays.overlayRoot(fixture.pluginData);
+    const legacyTarget = path.join(root, path.basename(path.resolve(fixture.buildDir)));
+    const legacyBuilt = createFixtureOverlay(fixture, {
+      tempName: 'legacy.tmp-1-aaaaaa',
+      markerOverrides: {
+        pluginOverlayFormat: 4,
+        verifiedAt: '2026-12-20T00:00:00Z',
+        createdAt: '2026-12-20T00:00:00Z',
+      },
+    });
+    renameSync(legacyBuilt.tempDir, legacyTarget);
+    writeFileSync(overlays.overlayPolicyPath(legacyTarget), MANAGED_TEXT);
+    const legacyLeaseName = `.session-${process.pid}.json`;
+    writeLease(legacyTarget, legacyLeaseName, { engine: 'camoufox', pid: process.pid });
+    const legacyPolicyBefore = readFileSync(overlays.overlayPolicyPath(legacyTarget));
+    const legacyMarkerBefore = readFileSync(path.join(legacyTarget, overlays.OVERLAY_MARKER_FILENAME));
+
+    // Foreign dir in overlay root must never be pruned either.
+    const foreignDir = path.join(root, 'foreign-keep');
+    mkdirSync(foreignDir, { recursive: true });
+    writeFileSync(path.join(foreignDir, 'sentinel.txt'), 'keep');
+
+    const applied = await runApply(fixture);
+    expect(applied.result.status).toBe('applied');
+    expect(applied.result.overlay).toBe(fixture.target);
+    expect(path.basename(String(applied.result.overlay))).toBe(
+      `${path.basename(path.resolve(fixture.buildDir))}-f5`,
+    );
+    expect(applied.result.searchSource).toBe('overlay');
+    expect(applied.env.STEALTH_PASSWORD_MANAGER_STATE).toBe('overlay');
+    expect(applied.env.STEALTH_CAMOUFOX_OVERLAY_STATE).toBe('applied');
+    expect(record(fixture)).toMatchObject({ status: 'applied', passwordOn: true, searchSource: 'overlay' });
+
+    // Legacy overlay and its lease remain completely untouched even with keepCount: 0.
+    expect(existsSync(legacyTarget)).toBe(true);
+    expect(existsSync(path.join(legacyTarget, legacyLeaseName))).toBe(true);
+    expect(readFileSync(overlays.overlayPolicyPath(legacyTarget))).toEqual(legacyPolicyBefore);
+    expect(readFileSync(path.join(legacyTarget, overlays.OVERLAY_MARKER_FILENAME))).toEqual(
+      legacyMarkerBefore,
+    );
+    const prunedWhileHeld = overlays.pruneOverlays({
+      pluginDataDir: fixture.pluginData,
+      currentName: path.basename(fixture.target),
+      keepCount: 0,
+    });
+    expect(prunedWhileHeld.removed).toEqual([]);
+    expect(prunedWhileHeld.failed.map((entry) => entry.name)).toContain(path.basename(legacyTarget));
+    expect(existsSync(legacyTarget)).toBe(true);
+    expect(existsSync(foreignDir)).toBe(true);
+
+    // Once the live lease exits, pruneOverlays removes the unheld legacy dir but never the foreign dir.
+    overlays.releaseOverlay(legacyTarget);
+    const prunedAfterExit = overlays.pruneOverlays({
+      pluginDataDir: fixture.pluginData,
+      currentName: path.basename(fixture.target),
+      keepCount: 0,
+    });
+    expect(prunedAfterExit.removed).toContain(path.basename(legacyTarget));
+    expect(existsSync(legacyTarget)).toBe(false);
+    expect(existsSync(foreignDir)).toBe(true);
+    expect(readFileSync(path.join(foreignDir, 'sentinel.txt'), 'utf8')).toBe('keep');
+  });
+
+  it('reuses a held same-format overlay on busy when policy, marker, and tree match', async () => {
+    const fixture = buildFixture();
+    const first = await runApply(fixture);
+    expect(first.result.status).toBe('applied');
+    expect(first.probeCalls).toBe(1);
+
+    // Simulate a live lease and perturb probePolicySha256 so inspectOverlay forces a rebuild
+    // and swapOverlay throws OverlayError('busy') while the held overlay policy & tree match.
+    const ownLease = `.session-${process.pid}.json`;
+    writeLease(fixture.target, ownLease, { engine: 'camoufox', pid: process.pid });
+    const markerPath = path.join(fixture.target, overlays.OVERLAY_MARKER_FILENAME);
+    const existingMarker = JSON.parse(readFileSync(markerPath, 'utf8')) as Record<string, unknown>;
+    writeFileSync(
+      markerPath,
+      `${JSON.stringify({ ...existingMarker, probePolicySha256: '0'.repeat(64) }, null, 2)}\n`,
+    );
+
+    const policyPath = overlays.overlayPolicyPath(fixture.target);
+    const sentinel = path.join(fixture.root, `held-policy-${process.pid}`);
+    linkSync(policyPath, sentinel);
+    const initialIno = statSync(sentinel, { bigint: true }).ino;
+    const initialBytes = readFileSync(sentinel);
+
+    const reused = await runApply(fixture);
+    expect(reused.result.status).toBe('applied');
+    expect(reused.probeCalls).toBe(0);
+    expect(reused.result.executable).toBe(overlays.overlayExecutablePath(fixture.target));
+    expect(reused.result.note).toMatch(/reusing/i);
+    expect(reused.env.STEALTH_PASSWORD_MANAGER_STATE).toBe('overlay');
+    expect(reused.env.STEALTH_CAMOUFOX_OVERLAY_STATE).toBe('applied');
+    expect(statSync(policyPath, { bigint: true }).ino).toBe(initialIno);
+    expect(readFileSync(policyPath)).toEqual(initialBytes);
+    expect(existsSync(path.join(fixture.target, ownLease))).toBe(true);
+    expect(record(fixture)).toMatchObject({
+      status: 'applied',
+      verified: true,
+      overlay: fixture.target,
+      searchSource: 'overlay',
+    });
+  });
+
+  it('refuses held-overlay reuse when policies mismatch, tree is corrupt, marker is foreign, or probe failed', async () => {
+    // 1. Policy hash mismatch
+    const mismatchFixture = buildFixture();
+    await runApply(mismatchFixture);
+    writeLease(mismatchFixture.target, `.session-${process.pid}.json`, {
+      engine: 'camoufox',
+      pid: process.pid,
+    });
+    const mismatchMarkerPath = path.join(mismatchFixture.target, overlays.OVERLAY_MARKER_FILENAME);
+    const mismatchMarker = JSON.parse(readFileSync(mismatchMarkerPath, 'utf8')) as Record<string, unknown>;
+    writeFileSync(
+      mismatchMarkerPath,
+      `${JSON.stringify({ ...mismatchMarker, managedPolicySha256: 'f'.repeat(64) }, null, 2)}\n`,
+    );
+    const mismatchResult = await runApply(mismatchFixture);
+    expect(mismatchResult.result.status).toBe('blocked-by-overlay');
+    expect(record(mismatchFixture)).toMatchObject({ status: 'blocked-by-overlay', failure: 'busy' });
+
+    // 2. Corrupt/missing file in held overlay tree
+    const corruptFixture = buildFixture();
+    await runApply(corruptFixture);
+    writeLease(corruptFixture.target, `.session-${process.pid}.json`, {
+      engine: 'camoufox',
+      pid: process.pid,
+    });
+    const corruptMarkerPath = path.join(corruptFixture.target, overlays.OVERLAY_MARKER_FILENAME);
+    const corruptMarker = JSON.parse(readFileSync(corruptMarkerPath, 'utf8')) as Record<string, unknown>;
+    writeFileSync(
+      corruptMarkerPath,
+      `${JSON.stringify({ ...corruptMarker, probePolicySha256: '0'.repeat(64) }, null, 2)}\n`,
+    );
+    expect(existsSync(path.join(corruptFixture.target, 'xul.dll'))).toBe(true);
+    rmSync(path.join(corruptFixture.target, 'xul.dll'), { force: true });
+    const corruptResult = await runApply(corruptFixture);
+    expect(corruptResult.result.status).toBe('blocked-by-overlay');
+    expect(record(corruptFixture)).toMatchObject({ status: 'blocked-by-overlay', failure: 'busy' });
+
+    // 3. Foreign/unmarked dir
+    const foreignFixture = buildFixture();
+    mkdirSync(foreignFixture.target, { recursive: true });
+    writeFileSync(path.join(foreignFixture.target, 'foreign.txt'), 'nope');
+    const foreignResult = await runApply(foreignFixture);
+    expect(foreignResult.result.status).toBe('blocked-by-existing-overlay');
+    expect(record(foreignFixture)).toMatchObject({
+      status: 'blocked-by-existing-overlay',
+      failure: 'foreign',
+    });
+    expect(readFileSync(path.join(foreignFixture.target, 'foreign.txt'), 'utf8')).toBe('nope');
+
+    // 4. Cached definitive probe failure
+    const probeFixture = buildFixture();
+    const probeFail = await runApply(probeFixture, {
+      probe: async () => ({ state: 'prompt', detail: 'prompt' }),
+    });
+    expect(probeFail.result.status).toBe('blocked-by-overlay');
+    expect(record(probeFixture)).toMatchObject({ status: 'blocked-by-overlay', failure: 'probe' });
+    const builtAfter = createFixtureOverlay(probeFixture, {
+      tempName: 'rebuilt.tmp-9-bbbbbb',
+      markerOverrides: { verifiedAt: '2026-12-20T00:00:00Z', probePolicySha256: '0'.repeat(64) },
+    });
+    renameSync(builtAfter.tempDir, probeFixture.target);
+    writeFileSync(overlays.overlayPolicyPath(probeFixture.target), MANAGED_TEXT);
+    writeLease(probeFixture.target, `.session-${process.pid}.json`, {
+      engine: 'camoufox',
+      pid: process.pid,
+    });
+    const probeRetry = await runApply(probeFixture);
+    expect(probeRetry.result.status).toBe('blocked-by-overlay');
+    expect(probeRetry.probeCalls).toBe(0);
+    expect(record(probeFixture)).toMatchObject({ status: 'blocked-by-overlay', failure: 'probe' });
+  });
 });

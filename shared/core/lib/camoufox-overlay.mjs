@@ -154,10 +154,19 @@ export function overlayRoot(pluginDataDir) {
   return path.join(pluginDataDir, OVERLAY_ROOT_NAME);
 }
 
-// One directory per resolved build; the source directory basename already carries
-// the build version and its hash, so a pin change naturally gets a new directory.
-export function overlayTarget(pluginDataDir, buildDir) {
-  return path.join(overlayRoot(pluginDataDir), path.basename(path.resolve(buildDir)));
+// One directory per resolved build and overlay format generation; the source
+// directory basename already carries the build version and its hash, and `-f<N>`
+// keeps each `OVERLAY_FORMAT` generation isolated from live older sessions.
+export function overlayTarget(pluginDataDir, buildDir, format = OVERLAY_FORMAT) {
+  if (!Number.isInteger(format) || format < 1) {
+    throw new OverlayError('format', `invalid overlay format: ${String(format)}`);
+  }
+  const root = overlayRoot(pluginDataDir);
+  const target = path.join(root, `${path.basename(path.resolve(buildDir))}-f${format}`);
+  if (!isPathInsideOverlayRoot(root, target)) {
+    throw new OverlayError('target', `overlay target ${target} is outside overlay root`);
+  }
+  return target;
 }
 
 export function overlayPolicyPath(overlayDir) {
@@ -965,7 +974,15 @@ function markerCreatedAt(marker) {
 // Keep the current overlay and `keepCount` previous builds; remove older trees
 // only when their marker is ours. An in-use tree is left and named, never forced.
 export function pruneOverlays(options) {
-  const { pluginDataDir, currentName, keepCount = 1, rm = defaultRemove, log = () => {} } = options;
+  const {
+    pluginDataDir,
+    currentName,
+    keepCount = 1,
+    rm = defaultRemove,
+    log = () => {},
+    pidAlive = livePid,
+    processKind = defaultProcessKind,
+  } = options;
   const root = overlayRoot(pluginDataDir);
   let entries;
   try {
@@ -994,7 +1011,8 @@ export function pruneOverlays(options) {
   const failed = [];
   for (const candidate of candidates.slice(keepCount)) {
     try {
-      if (overlayInUse(candidate.target)) throw new OverlayError('busy', 'the overlay is in use');
+      if (overlayInUse(candidate.target, pidAlive, processKind))
+        throw new OverlayError('busy', 'the overlay is in use');
       rm(candidate.target);
       removed.push(candidate.name);
     } catch (error) {
